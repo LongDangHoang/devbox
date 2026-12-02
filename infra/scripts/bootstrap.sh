@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Idempotent boot setup; runs as root from setup-boot.service on every boot.
 # The agent (ubuntu) is untrusted: root never writes into ubuntu-owned paths (/data, $H);
-# those writes go through as_u. No ubuntu-controlled code runs outside the Claude sandbox here.
+# those writes go through as_u. No ubuntu-controlled code runs here outside a sandbox. Agents run
+# from root-owned system units (claude-rc, agy-rc) with root-owned binaries and policy, so nothing
+# an agent writes changes how the next run is set up.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 export HOME=/root   # systemd system units without User= leave HOME unset; tool installers require it
@@ -62,8 +64,12 @@ fi
 
 # Org-level Claude Code policy (sandbox, network allowlist, credential deny-reads). Root-owned.
 install -D -o root -g root -m 0644 "$SRC/managed-settings.json" /etc/claude-code/managed-settings.json
-# Systemd user drop-in for agy remote-control daemon (NoNewPrivileges + shared devbox env). Root-owned.
-install -D -o root -g root -m 0644 "$SRC/agy-daemon.conf" /etc/systemd/user/antigravity-cli-daemon.service.d/devbox.conf
+# Antigravity CLI policy: agy-rc.service bind-mounts these read-only over agy's own config files
+# (agy has no root-enforced settings layer). Empty hooks/MCP/plugins = all disabled.
+install -d -o root -g root -m 0755 /etc/devbox/agy /etc/devbox/agy/empty
+install -o root -g root -m 0644 "$SRC/agy-settings.json" /etc/devbox/agy/settings.json
+echo '{}' > /etc/devbox/agy/hooks.json
+: > /etc/devbox/agy/mcp_config.json   # empty, as agy creates it
 
 # --- 5. config files (no secrets): env for idle-stop (root-only), rc.env for agent daemons
 t=$(mktemp)
@@ -98,10 +104,28 @@ as_u bash -euc '
   ln -sfn /data/claude.json ~/.claude.json
   if [[ -d ~/.gemini && ! -L ~/.gemini ]]; then cp -an ~/.gemini/. /data/gemini/ && rm -rf ~/.gemini; fi
   ln -sfn /data/gemini ~/.gemini
-  mkdir -p /data/gemini/antigravity-cli
-'
-# Seed Antigravity CLI settings once (sandbox + cross-agent deny rules); preserve later /config edits.
-as_u bash -euc 'umask 077; [[ -e /data/gemini/antigravity-cli/settings.json ]] || cat > /data/gemini/antigravity-cli/settings.json' < "$SRC/agy-settings.json"
+  # Mount targets for agy-rc.service policy files (contents are hidden from the daemon).
+  mkdir -p /data/gemini/antigravity-cli /data/gemini/config/plugins
+  for f in antigravity-cli/settings.json config/hooks.json config/mcp_config.json; do
+    [[ -e /data/gemini/$f ]] || echo "{}" > "/data/gemini/$f"
+  done
+  # Instance name shown in Remote Control (what `agy remote-control start --name` sets).
+  python3 -I - "$1" <<"EOP"
+import json, os, sys
+p = os.path.expanduser("~/.gemini/config/config.json")
+try:
+    with open(p) as f: c = json.load(f)
+except (FileNotFoundError, ValueError): c = {}
+if c.get("cliRemoteControlHostname") != sys.argv[1]:
+    c["cliRemoteControlHostname"] = sys.argv[1]
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    t = p + ".tmp"
+    with open(os.open(t, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump(c, f, indent=2)
+    os.replace(t, p)
+EOP
+  # Claude sandbox denyWrite targets must exist, or the agent could create them.
+  mkdir -p ~/.config/systemd ~/.config/git ~/.local/bin
+' _ "$NAME"
 
 # --- 7. git auth: the agent's own scoped token, readable by ubuntu (git push needs it).
 # Source: /etc/devbox/github_token (root 0600, pushed by `devbox secrets`). Token goes via stdin, not argv.
@@ -125,18 +149,20 @@ as_u bash -o pipefail -c 'curl -LsSf https://astral.sh/uv/install.sh | sh' || ec
 if [[ -x /root/.local/bin/claude ]]; then
   /root/.local/bin/claude update || echo "claude update failed; keeping current version" >&2
 else
-  curl -fsSL https://claude.ai/install.sh | bash
+  bash -o pipefail -c 'curl -fsSL https://claude.ai/install.sh | bash'
 fi
 install -o root -g root -m 0755 "$(readlink -f /root/.local/bin/claude)" /usr/local/bin/claude
 as_u rm -f "$H/.local/bin/claude" # older ubuntu-owned install would shadow it on PATH
 
+# agy is optional: a failed install leaves agy-rc down but must not block Claude's setup.
 if [[ -x /root/.local/bin/agy ]]; then
   /root/.local/bin/agy update || echo "agy update failed; keeping current version" >&2
 else
-  curl -fsSL https://antigravity.google/cli/install.sh | bash || echo "agy install failed" >&2
+  bash -o pipefail -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash' || echo "agy install failed" >&2
 fi
 if [[ -x /root/.local/bin/agy ]]; then
   install -o root -g root -m 0755 "$(readlink -f /root/.local/bin/agy)" /usr/local/bin/agy
+  /usr/local/bin/agy --version >/dev/null || echo "installed agy does not run standalone" >&2
 fi
 as_u rm -f "$H/.local/bin/agy" # older ubuntu-owned install would shadow it on PATH
 
@@ -146,6 +172,8 @@ if [[ ! -d /data/repo/.git && -s $TOKEN_FILE ]]; then
     git -c credential.helper="store --file /data/git-credentials" -c core.hooksPath=/dev/null \
     clone "https://github.com/$REPO.git" /data/repo || echo "clone failed (token set / invite accepted?)" >&2
 fi
+# agy-rc.service mounts an empty read-only dir here (workspace hooks/MCP/plugins off).
+[[ -d /data/repo ]] && as_u mkdir -p /data/repo/.agents
 # Prune session worktrees untouched for 7 days (sandboxed sessions can't delete siblings).
 # Branches stay; only uncommitted work in stale worktrees is lost (keepers belong in /data/shared).
 # mtime only and skip symlinks: never run git inside a worktree or follow agent-controlled links.
@@ -161,24 +189,17 @@ if [[ -d /data/repo/.git ]]; then
 fi
 
 # --- 10. services
-for f in setup-boot.service claude-rc.service idle-stop.service idle-stop.timer; do
+for f in setup-boot.service claude-rc.service agy-rc.service idle-stop.service idle-stop.timer; do
   install -m 0644 "$SRC/$f" "/etc/systemd/system/$f"
 done
 systemctl daemon-reload
-systemctl enable idle-stop.timer claude-rc.service
-# --no-block: claude-rc is ordered after this (still running) unit; a blocking restart would deadlock.
-systemctl restart --no-block claude-rc.service
+systemctl enable idle-stop.timer claude-rc.service agy-rc.service
+# --no-block: the rc units are ordered after this (still running) unit; a blocking restart would deadlock.
+systemctl restart --no-block claude-rc.service agy-rc.service
 systemctl start idle-stop.timer
 
-# Antigravity CLI Remote Control runs as a systemd user service (antigravity-cli-daemon.service).
-# Enable linger so it starts at boot with no interactive login, and register/restart it if signed in.
-loginctl enable-linger "$U"
-uid=$(id -u "$U")
-systemctl start "user@${uid}.service" || true
-if [[ -x /usr/local/bin/agy ]]; then
-  as_u timeout 30 env \
-    XDG_RUNTIME_DIR="/run/user/$uid" \
-    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
-    /usr/local/bin/agy remote-control start --name "$NAME" < /dev/null \
-    || echo "agy remote-control start skipped (first time? run 'agy' to sign in, then 'agy remote-control start --name $NAME')" >&2
-fi
+# No lingering user manager: it would start anything in ~/.config/systemd/user at boot, outside any
+# sandbox. Undo the earlier agy setup (`agy remote-control start` registers a user service).
+loginctl disable-linger "$U" || true
+as_u rm -f "$H/.config/systemd/user/default.target.wants/antigravity-cli-daemon.service"
+rm -rf /etc/systemd/user/antigravity-cli-daemon.service.d

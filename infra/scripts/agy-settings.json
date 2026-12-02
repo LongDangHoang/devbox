@@ -4,6 +4,7 @@
   "enableTerminalSandbox": true,
   "toolPermission": "proceed-in-sandbox",
   "allowNonWorkspaceAccess": false,
+  "trustedWorkspaces": ["/data/repo"],
   "permissions": {
     "allow": [
       "write_file(/data/cache)",

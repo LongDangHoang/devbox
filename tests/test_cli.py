@@ -58,6 +58,9 @@ def test_region_and_repo_validation():
     assert REPO_RE.fullmatch("owner/my-repo.1")
     assert not REPO_RE.fullmatch("owner/repo;rm -rf /")
     assert not REPO_RE.fullmatch("just-a-name")
+    assert REPO_RE.fullmatch("owner/.github")
+    for bad in ("../..", "./x", "owner/..", "owner/.", "own.er/x"):
+        assert not REPO_RE.fullmatch(bad)
 
 
 def test_ssh_opts_isolates_local_config(monkeypatch):

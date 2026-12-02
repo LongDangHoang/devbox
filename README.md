@@ -21,13 +21,13 @@ Projects are one JSON file each in `infra/projects/<name>.json` (`{"repo": "<own
 2. `devbox add` (you confirm the plan).
 3. As the machine user: accept the repo invite, then create a classic token.
 4. `devbox secrets` (paste the tokens).
-5. `devbox open`: log in to Claude (`claude auth login` + accept workspace trust) and/or Antigravity CLI (`agy` + `agy remote-control start --name <project>`).
+5. `devbox open`: log in to Claude (`claude auth login` + accept workspace trust) and/or Antigravity CLI (`agy` sign-in).
 
 **Terraform and `devbox` handle from then on:**
 
 - **Per project (Terraform):** the box (launch template, instance, security group, root volume), a persistent data volume that leaves a final snapshot on retire, an AWS Budget, and on GitHub: the `modal` Environment (default branch only), placeholder Modal secrets, the machine-user collaborator invite, and branch protection.
 - **Shared (Terraform, created by the first `devbox add`):** the EC2 Instance Connect Endpoint and its security group.
-- **On every boot (`bootstrap.sh`):** takes sudo away from `ubuntu`, creates `admin`, mounts `/data`, prunes session worktrees untouched for 7 days (`/data/shared` is the cross-session disk), installs packages, writes the Claude Code managed settings (sandbox, egress allowlist, cross-agent isolation) and seeds Antigravity CLI settings (`agy-settings.json`, sandbox + cross-agent deny rules), sets up git credentials and `gh` login from the token, installs or updates root-owned Claude Code and Antigravity CLI (`agy`), clones the repo, and starts Claude Remote Control, the `agy` Remote Control daemon (`antigravity-cli-daemon`), and the idle-stop timer.
+- **On every boot (`bootstrap.sh`):** takes sudo away from `ubuntu`, creates `admin`, mounts `/data`, prunes session worktrees untouched for 7 days (`/data/shared` is the cross-session disk), installs packages, writes the root-owned agent policies (Claude Code managed settings: sandbox, egress allowlist; Antigravity CLI policy files that `agy-rc.service` mounts read-only), sets up git credentials and `gh` login from the token, installs or updates root-owned Claude Code and Antigravity CLI (`agy`), clones the repo, and starts Claude Remote Control (`claude-rc`), Antigravity Remote Control (`agy-rc`) and the idle-stop timer.
 - **`devbox` CLI:** scoped plan, confirm and apply on add/retire; commits the project JSON; carries secrets over stdin only; starts and stops boxes; pushes script changes (`devbox sync`); prints the final snapshot on retire.
 
 ## One-time setup
@@ -172,18 +172,17 @@ claude remote-control          # answer y to "Enable Remote Control?", then Ctrl
 
 # Antigravity CLI (one-time):
 cd /data/repo && agy           # follow the remote OAuth URL in your local browser, then /exit
-agy remote-control start --name my-proj   # registers & starts the persistent user daemon
-agy remote-control status
+# Don't run `agy remote-control start`: it registers a user service; agy-rc replaces it.
 ```
 
-Then restart `claude-rc` once from an admin shell:
+Then restart the daemons once from an admin shell:
 
 ```bash
 devbox open --admin my-proj    # connects as admin (sudo available)
-sudo systemctl restart claude-rc
+sudo systemctl restart claude-rc agy-rc
 ```
 
-Claude Remote Control runs headless (`claude-rc.service`): it exits with "Workspace not trusted" until you accept the trust prompt, and hangs silently on "Enable Remote Control? (y/n)" until you answer it once interactively. Antigravity CLI Remote Control runs as a systemd user service (`antigravity-cli-daemon.service`, with `loginctl enable-linger ubuntu` and a root-owned drop-in setting `NoNewPrivileges=yes` and `/etc/devbox/rc.env`), and `~/.gemini` is persisted on `/data/gemini`. From now on, both services come up automatically on every boot as `my-proj`, and you can check or restart `agy`'s daemon from `ubuntu` with `agy remote-control status|start|stop`.
+Claude Remote Control runs headless (`claude-rc.service`): it exits with "Workspace not trusted" until you accept the trust prompt, and hangs silently on "Enable Remote Control? (y/n)" until you answer it once interactively. Antigravity Remote Control runs the same way (`agy-rc.service`), with `~/.gemini` persisted on `/data/gemini`. From now on, both come up on every boot as `my-proj`. Check them with `systemctl status claude-rc agy-rc` and `journalctl -u agy-rc`.
 
 **6. First project only:** in Billing -> Cost allocation tags, activate `Project`. It appears about a day after the first tagged resource exists. Until then the per-project budgets see no costs.
 
@@ -197,7 +196,13 @@ Claude Remote Control runs headless (`claude-rc.service`): it exits with "Worksp
 
 **Admin on the box:** `devbox open` connects directly as `ubuntu` (no sudo). Use `devbox open --admin <name>` when you need `admin` (passwordless sudo). Never run repo code (`make check`, `uv run`, git hooks) as `admin`: that would run agent-written code with sudo.
 
-**Agent settings & egress allowlist:** Claude Code's sandbox, deny-read/write paths (including `/data/gemini`), and network allowlist are enforced by the root-owned `/etc/claude-code/managed-settings.json` (from `infra/scripts/managed-settings.json`), and the project's `.claude/settings.json` can't loosen them. Antigravity CLI's default settings (`infra/scripts/agy-settings.json`) are seeded once to `/data/gemini/antigravity-cli/settings.json` with `enableTerminalSandbox: true`, `toolPermission: "proceed-in-sandbox"`, and deny rules isolating `/data/claude`, dotfiles, and `.git/config`/hooks (both agents share `/data/shared` and `/data/cache`). To push updated scripts or Claude managed settings to an existing box, run `devbox sync my-proj`.
+**Agent settings & egress allowlist:** both agents run as `ubuntu` (no sudo) from root-owned system units, root-owned binaries and root-owned policy, so nothing an agent writes changes how it runs next time.
+
+- **Claude Code:** sandbox, deny paths and network allowlist are enforced by `/etc/claude-code/managed-settings.json` (from `infra/scripts/managed-settings.json`). The project's `.claude/settings.json` can't loosen them.
+- **Antigravity CLI:** agy has no root-enforced settings layer, so `agy-rc.service` bind-mounts root-owned files read-only over agy's own config on every start: `settings.json` (from `infra/scripts/agy-settings.json`: terminal sandbox on, `proceed-in-sandbox`, deny rules), and empty hooks, MCP and plugin config, both global (`~/.gemini/config`) and workspace (`/data/repo/.agents`). Hooks, MCP servers and plugins are therefore off for the daemon. Your own interactive `agy` uses the files on disk.
+- **Isolation:** systemd hides `/data/gemini` from `claude-rc` and `/data/claude` from `agy-rc` (`InaccessiblePaths`), so neither agent can read the other's credentials, sandboxed or not. Both share `/data/shared` and `/data/cache`.
+
+To change a policy, edit the file in `infra/scripts/`, then run `devbox sync my-proj`.
 
 **Box scripts:** `infra/scripts/*` are baked into the launch template's user data on first boot only. After that, `devbox sync <name>` copies them over SSH and re-runs bootstrap. The launch template ignores user-data and AMI changes so add/retire plans stay scoped. To rebuild a box onto a new AMI, run `devbox tf apply -replace='module.devbox["<name>"].aws_launch_template.this' -replace='module.devbox["<name>"].aws_instance.this'`. The data volume survives.
 
@@ -240,7 +245,9 @@ The agent on each box is treated as potentially hostile (prompt injection via co
 - **Your AWS credentials** never reach a box. `devbox` uses them only in local child processes. A box receives only the agent token (over SSH stdin) and the scripts.
 - **Residual risks:**
   - The agent can read its own repo token and push anything to non-default branches of every repo the machine user collaborates on. To scope tokens per repo, move project repos into a free GitHub org (one machine user can then hold one fine-grained token per repo, without Actions/Workflows permissions) and update `run-experiments.yml`'s `if:` check from `github.repository_owner` to your personal GitHub username (in an org, `repository_owner` is the org name).
-  - Claude Code and Antigravity CLI share the `ubuntu` user on the box; their respective sandboxes and deny rules isolate `/data/claude` and `/data/gemini` from each other, while both share `/data/shared` and `/data/cache`. A sandbox escape in either agent would be able to access the other's files under `ubuntu`, though neither can escalate to `admin`/`root`.
+  - Claude Code and Antigravity CLI share the `ubuntu` user. systemd hides each one's state from the other's process tree, but your interactive SSH shell as `ubuntu` sees both. Neither agent can escalate to `admin` or root.
+  - agy's egress allowlist (if any) is its own sandbox's, not Claude's managed settings. The security group allows 80/443 out to anywhere.
+  - agy workspace hooks are blocked only in `/data/repo/.agents`. If you point an agy conversation at another folder (e.g. a Claude worktree), that folder's `.agents/` hooks load and run outside agy's sandbox.
   - github.com egress means it can exfiltrate any code it can read to GitHub.
   - It can read Actions logs and job summaries of its repos, including GPU smoke-run output and Modal run links. Don't print anything secret in runs.
   - The allowlist is enforced by Claude Code's sandbox, not the network: the box security group allows 80/443 out to anywhere. A sandbox escape gets the open internet.

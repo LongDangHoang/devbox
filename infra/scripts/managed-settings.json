@@ -27,6 +27,7 @@
       "Edit(~/.local/**)",
       "Edit(//data/repo/.git/hooks/**)",
       "Edit(//data/repo/.git/config)",
+      "Edit(//data/repo/.agents/**)",
       "Write(//data/claude/settings.json)",
       "Write(~/.claude/settings.json)",
       "Write(//data/claude.json)",
@@ -38,7 +39,8 @@
       "Write(~/.config/**)",
       "Write(~/.local/**)",
       "Write(//data/repo/.git/hooks/**)",
-      "Write(//data/repo/.git/config)"
+      "Write(//data/repo/.git/config)",
+      "Write(//data/repo/.agents/**)"
     ]
   },
   "sandbox": {
@@ -53,25 +55,23 @@
       "denyRead": [
         "/etc/devbox/env",
         "/data/claude/.credentials.json",
-        "~/.claude/.credentials.json",
-        "/data/gemini",
-        "~/.gemini"
+        "~/.claude/.credentials.json"
       ],
       "denyWrite": [
         "/data/claude/settings.json",
         "~/.claude/settings.json",
         "/data/claude.json",
         "~/.claude.json",
-        "/data/gemini",
-        "~/.gemini",
         "~/.bashrc",
         "~/.profile",
         "~/.bash_profile",
         "~/.gitconfig",
-        "~/.config",
-        "~/.local",
+        "~/.config/systemd",
+        "~/.config/git",
+        "~/.local/bin",
         "/data/repo/.git/hooks",
-        "/data/repo/.git/config"
+        "/data/repo/.git/config",
+        "/data/repo/.agents"
       ]
     },
     "network": {

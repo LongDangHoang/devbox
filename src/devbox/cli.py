@@ -25,7 +25,8 @@ SHARED = ("aws_security_group.eice", "aws_ec2_instance_connect_endpoint.this")
 PROFILE = os.environ.get("DEVBOX_AWS_PROFILE", "devbox")
 REGION = ""  # set in main(): --region or `region` in terraform.tfvars
 REGION_RE = re.compile(r"[a-z0-9-]+")
-REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+# GitHub owner: alphanumerics and hyphens; repo name: also _ and ., but not "." or "..".
+REPO_RE = re.compile(r"[A-Za-z0-9-]+/(?!\.\.?$)[A-Za-z0-9_.-]+")
 
 
 def die(msg: str):
@@ -315,8 +316,8 @@ def cmd_open(a):
         print("Admin shell (sudo available). Never run repo code here.")
         sys.exit(ssh(iid, os_user="admin"))
     print(
-        f"First time? `claude auth login` (claude.ai login, NOT setup-token) and/or "
-        f"`cd /data/repo && agy` then `agy remote-control start --name {a.name}`."
+        "First time? `claude auth login` (claude.ai login, NOT setup-token) and/or "
+        "`cd /data/repo && agy` to sign in (then restart agy-rc from `devbox open --admin`)."
     )
     sys.exit(ssh(iid, os_user="ubuntu"))
 

@@ -1,0 +1,49 @@
+[Unit]
+Description=Antigravity CLI Remote Control daemon
+After=network-online.target setup-boot.service
+Wants=network-online.target
+# Never start if bootstrap (sudo removal, agy policy files) failed.
+Requires=setup-boot.service
+StartLimitIntervalSec=0
+# Bootstrap creates these mount targets as ubuntu. If one is missing, skip rather than let systemd
+# create it as root inside agent-owned dirs; the next bootstrap (or `devbox sync`) recreates it.
+ConditionPathIsDirectory=/data/repo/.agents
+ConditionPathIsDirectory=/data/gemini/config/plugins
+ConditionPathExists=/data/gemini/antigravity-cli/settings.json
+ConditionPathExists=/data/gemini/config/hooks.json
+ConditionPathExists=/data/gemini/config/mcp_config.json
+
+[Service]
+User=ubuntu
+# Nothing in the agent's process tree can gain privileges (setuid sudo/su/crontab, file caps).
+NoNewPrivileges=yes
+WorkingDirectory=/data/repo
+# rc.env holds DEVBOX_PROJECT, PATH, cache dirs only (no secrets).
+EnvironmentFile=/etc/devbox/rc.env
+Environment=HOME=/home/ubuntu AGY_CLI_DISABLE_AUTO_UPDATE=1
+
+# agy has no root-enforced policy layer (its admin_settings.json covers only gateway/models), so
+# systemd enforces one: root-owned files bind-mounted read-only over agy's own config, re-applied on
+# every (re)start. The daemon and every process it spawns see these and can't unmount them.
+BindReadOnlyPaths=/etc/devbox/agy/settings.json:/data/gemini/antigravity-cli/settings.json
+# Hooks, MCP servers and plugins are disabled entirely (agy has no switch for this): their global
+# and workspace config locations are empty and read-only. Hooks would run outside agy's sandbox.
+BindReadOnlyPaths=/etc/devbox/agy/hooks.json:/data/gemini/config/hooks.json
+BindReadOnlyPaths=/etc/devbox/agy/mcp_config.json:/data/gemini/config/mcp_config.json
+BindReadOnlyPaths=/etc/devbox/agy/empty:/data/gemini/config/plugins
+BindReadOnlyPaths=/etc/devbox/agy/empty:/data/repo/.agents
+# Claude's state and credentials don't exist for agy, through any tool or shell.
+InaccessiblePaths=-/data/claude -/data/claude.json
+
+# What `agy remote-control start` registers as its user service. The instance name comes from
+# cliRemoteControlHostname in ~/.gemini/config/config.json (bootstrap sets it to the project).
+ExecStart=/usr/local/bin/agy remote-control serve
+Restart=always
+RestartSec=30
+# agy's own unit doesn't retry on exit 3 (likely "not signed in"). After `agy` sign-in, run
+# `systemctl restart agy-rc` (see README).
+RestartPreventExitStatus=3
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target

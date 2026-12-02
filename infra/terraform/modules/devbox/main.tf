@@ -20,7 +20,7 @@ locals {
   user_data = base64gzip(templatefile("${path.module}/user_data.sh.tftpl", {
     files = {
       for f in fileset(local.scripts_dir, "*") :
-      f => base64encode(file("${local.scripts_dir}/${f}"))
+      f => chomp(file("${local.scripts_dir}/${f}"))
       if !startswith(f, ".")
     }
   }))
