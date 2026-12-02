@@ -1,4 +1,4 @@
-"""devbox: manage per-project Claude Code dev boxes (wraps terraform, aws, ssh and gh)."""
+"""devbox: manage per-project Claude Code & Antigravity CLI dev boxes (wraps terraform, aws, ssh and gh)."""
 
 import argparse
 import contextlib
@@ -20,12 +20,12 @@ PROJECTS = ROOT / "infra" / "projects"
 TF_DIR = ROOT / "infra" / "terraform"
 SCRIPTS = ROOT / "infra" / "scripts"
 LIVE = "Name=instance-state-name,Values=pending,running,stopping,stopped"
-# Shell as ubuntu (no sudo); `exit` drops to admin (has sudo).
-SESSION_CMD = 'sudo -iu ubuntu; echo "now admin (sudo available); exit again to end"; exec bash -l'
 # Shared, project-independent resources a scoped plan may create (the first `devbox add` makes them).
 SHARED = ("aws_security_group.eice", "aws_ec2_instance_connect_endpoint.this")
 PROFILE = os.environ.get("DEVBOX_AWS_PROFILE", "devbox")
 REGION = ""  # set in main(): --region or `region` in terraform.tfvars
+REGION_RE = re.compile(r"[a-z0-9-]+")
+REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
 def die(msg: str):
@@ -177,8 +177,12 @@ def ssh_opts(iid: str, os_user: str):
         )  # fmt: skip
         # ponytail: host key accepted per connection (tmp known_hosts); the IAM-authenticated
         # tunnel to the instance's private IP is the trust anchor. Pin keys if that ever matters.
+        # -F /dev/null isolates from ~/.ssh/config (prevents accidental ForwardAgent / SendEnv).
         yield [
+            "-F", "/dev/null",
             "-i", key, "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=15",
+            "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
+            "-o", "ClearAllForwardings=yes", "-o", "AddKeysToAgent=no",
             "-o", f"ProxyCommand=aws --region {REGION} ec2-instance-connect open-tunnel --instance-id %h",
             "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={d}/known_hosts",
         ]  # fmt: skip
@@ -238,6 +242,8 @@ def cmd_add(a):
     f = project_file(a.name)
     if f.exists():
         die(f"{f.relative_to(ROOT)} already exists")
+    if not REPO_RE.fullmatch(a.repo):
+        die(f"invalid GitHub repo {a.repo!r} (expected owner/name)")
     if run("gh", "repo", "view", a.repo, "--json", "name", capture=True, check=False) == "":
         die(f"GitHub repo {a.repo} not found")
     data = {"repo": a.repo}
@@ -305,8 +311,14 @@ def cmd_tf(a):
 
 def cmd_open(a):
     iid = connect(a.name)
-    print("First time? Run `claude auth login` (claude.ai login, NOT setup-token).")
-    sys.exit(ssh(iid, SESSION_CMD))
+    if a.admin:
+        print("Admin shell (sudo available). Never run repo code here.")
+        sys.exit(ssh(iid, os_user="admin"))
+    print(
+        f"First time? `claude auth login` (claude.ai login, NOT setup-token) and/or "
+        f"`cd /data/repo && agy` then `agy remote-control start --name {a.name}`."
+    )
+    sys.exit(ssh(iid, os_user="ubuntu"))
 
 
 def cmd_cp(a):
@@ -314,7 +326,7 @@ def cmd_cp(a):
     iid = connect(a.name)
     paths = scp_paths(a.paths, f"ubuntu@{iid}")
     with ssh_opts(iid, "ubuntu") as opts:
-        sys.exit(run("scp", "-r", *opts, *paths, check=False, env=aws_env()))
+        sys.exit(run("scp", "-r", *opts, "--", *paths, check=False, env=aws_env()))
 
 
 def cmd_start(a):
@@ -354,11 +366,15 @@ def cmd_secrets(a):
     print("dedicated workspace, run once:  modal secret create wandb WANDB_API_KEY=<key>")
 
 
+def script_files(scripts_dir: Path = SCRIPTS) -> list[Path]:
+    return [f for f in sorted(scripts_dir.iterdir()) if f.is_file() and not f.name.startswith(".")]
+
+
 def cmd_sync(a):
     """Push infra/scripts/* to /opt/devbox/scripts (root-owned) and re-run bootstrap."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as t:
-        for f in sorted(SCRIPTS.iterdir()):
+        for f in script_files():
             ti = t.gettarinfo(f, f.name)
             ti.uid = ti.gid = 0
             ti.uname = ti.gname = "root"
@@ -465,7 +481,10 @@ def main():
     add.add_argument("repo", help="GitHub repo, owner/name (must exist)")
     add.add_argument("--type", help="instance type (default from tfvars)")
     add.add_argument("--data-gb", type=int, help="data volume size (default from tfvars)")
-    cmd("open", cmd_open, "start the box if needed and open a shell as ubuntu (exit -> admin)")
+    open_cmd = cmd(
+        "open", cmd_open, "start the box if needed and open a shell as ubuntu (use --admin for sudo)"
+    )
+    open_cmd.add_argument("--admin", action="store_true", help="connect as admin (sudo available)")
     cp = cmd(
         "cp", cmd_cp, "copy files/folders to or from the box as ubuntu (scp -r); ':path' is the box side"
     )
@@ -485,6 +504,8 @@ def main():
     a = p.parse_args()
     if not a.region:
         die("no region: set `region` in infra/terraform/terraform.tfvars or pass --region")
+    if not REGION_RE.fullmatch(a.region):
+        die(f"invalid AWS region {a.region!r}")
     REGION = a.region
     try:
         a.fn(a)

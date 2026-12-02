@@ -18,7 +18,11 @@ locals {
   # First boot only: install infra/scripts/* to /opt/devbox/scripts and enable setup-boot.service
   # (which runs bootstrap.sh every boot). Later script changes reach boxes via `devbox sync`.
   user_data = base64gzip(templatefile("${path.module}/user_data.sh.tftpl", {
-    files = { for f in fileset(local.scripts_dir, "*") : f => chomp(file("${local.scripts_dir}/${f}")) }
+    files = {
+      for f in fileset(local.scripts_dir, "*") :
+      f => base64encode(file("${local.scripts_dir}/${f}"))
+      if !startswith(f, ".")
+    }
   }))
 }
 

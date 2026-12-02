@@ -1,0 +1,30 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/settings.json",
+  "agentMode": "auto",
+  "enableTerminalSandbox": true,
+  "toolPermission": "proceed-in-sandbox",
+  "allowNonWorkspaceAccess": false,
+  "permissions": {
+    "allow": [
+      "write_file(/data/cache)",
+      "write_file(/data/shared)"
+    ],
+    "deny": [
+      "read_file(/etc/devbox/env)",
+      "read_file(/data/claude)",
+      "read_file(/data/claude.json)",
+      "read_file(/home/ubuntu/.claude)",
+      "read_file(/home/ubuntu/.claude.json)",
+      "write_file(/data/gemini/antigravity-cli/settings.json)",
+      "write_file(/home/ubuntu/.gemini/antigravity-cli/settings.json)",
+      "write_file(/home/ubuntu/.bashrc)",
+      "write_file(/home/ubuntu/.profile)",
+      "write_file(/home/ubuntu/.bash_profile)",
+      "write_file(/home/ubuntu/.gitconfig)",
+      "write_file(/home/ubuntu/.config)",
+      "write_file(/home/ubuntu/.local)",
+      "write_file(/data/repo/.git/hooks)",
+      "write_file(/data/repo/.git/config)"
+    ]
+  }
+}
