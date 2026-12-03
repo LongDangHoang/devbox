@@ -132,8 +132,11 @@ try:
     with open(p) as f: c = json.load(f)
 except (FileNotFoundError, ValueError): c = {}
 if not isinstance(c, dict): c = {}
-if c.get("cliRemoteControlHostname") != sys.argv[1]:
-    c["cliRemoteControlHostname"] = sys.argv[1]
+u = c.get("userSettings")
+if not isinstance(u, dict): u = c["userSettings"] = {}
+stray = c.pop("cliRemoteControlHostname", None)  # earlier bootstrap wrote it at the top level
+if u.get("cliRemoteControlHostname") != sys.argv[1] or stray is not None:
+    u["cliRemoteControlHostname"] = sys.argv[1]
     os.makedirs(os.path.dirname(p), exist_ok=True)
     t = p + ".tmp"
     with open(os.open(t, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump(c, f, indent=2)
