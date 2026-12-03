@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Idempotent boot setup; runs as root from setup-boot.service on every boot.
 # The agent (ubuntu) is untrusted: root never writes into ubuntu-owned paths (/data, $H);
-# those writes go through as_u. No ubuntu-controlled code runs outside the Claude sandbox here.
+# those writes go through as_u. No ubuntu-controlled code runs here outside a sandbox. Agents run
+# from root-owned system units (claude-rc, agy-rc) with root-owned binaries and policy, so nothing
+# an agent writes changes how the next run is set up.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+export HOME=/root   # systemd system units without User= leave HOME unset; tool installers require it
 U=ubuntu
 H=/home/$U
 SRC=$(dirname "$(readlink -f "$0")")
@@ -40,15 +43,17 @@ blkid "$dev" >/dev/null || mkfs.ext4 -L devbox-data "$dev"   # format only if no
 mkdir -p /data
 mountpoint -q /data || mount "$dev" /data
 chown "$U:$U" /data   # fs root of our volume; everything below is created by ubuntu
-as_u mkdir -p /data/cache /data/claude /data/shared
+as_u mkdir -p /data/cache /data/claude /data/gemini /data/shared
 
-# --- 4. packages (bwrap+socat: Claude Code sandbox; Node for project tooling; gh root-owned like claude)
+# --- 4. packages (bwrap+socat: Claude Code & agy sandboxes; Node for project tooling; gh root-owned)
 apt-get update -qq
 apt-get install -y -qq git curl ca-certificates build-essential python3 nodejs bubblewrap socat ec2-instance-connect gh
 
-# Ubuntu 24.04 blocks bwrap userns by default; allow it (per sandboxing docs).
-if [[ $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0) == 1 && ! -f /etc/apparmor.d/bwrap ]]; then
-  cat > /etc/apparmor.d/bwrap <<'EOP'
+# Ubuntu 24.04 blocks unprivileged userns by default; allow it for bwrap (Claude) and agy.
+if [[ $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0) == 1 ]]; then
+  reload_aa=0
+  if [[ ! -f /etc/apparmor.d/bwrap ]]; then
+    cat > /etc/apparmor.d/bwrap <<'EOP'
 abi <abi/4.0>,
 include <tunables/global>
 profile bwrap /usr/bin/bwrap flags=(unconfined) {
@@ -56,17 +61,39 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
   include if exists <local/bwrap>
 }
 EOP
-  systemctl reload apparmor || true
+    reload_aa=1
+  fi
+  if [[ ! -f /etc/apparmor.d/agy ]]; then
+    cat > /etc/apparmor.d/agy <<'EOP'
+abi <abi/4.0>,
+include <tunables/global>
+profile agy /usr/local/bin/agy flags=(unconfined) {
+  userns,
+  include if exists <local/agy>
+}
+EOP
+    reload_aa=1
+  fi
+  ((reload_aa)) && { systemctl reload apparmor || true; }
 fi
 
 # Org-level Claude Code policy (sandbox, network allowlist, credential deny-reads). Root-owned.
 install -D -o root -g root -m 0644 "$SRC/managed-settings.json" /etc/claude-code/managed-settings.json
+# Antigravity CLI policy: agy-rc.service bind-mounts these read-only over agy's own config files
+# (agy has no root-enforced settings layer). Empty hooks/MCP/plugins = all disabled.
+install -d -o root -g root -m 0755 /etc/devbox/agy /etc/devbox/agy/empty
+install -o root -g root -m 0644 "$SRC/agy-settings.json" /etc/devbox/agy/settings.json
+echo '{}' > /etc/devbox/agy/hooks.json
+echo '{}' > /etc/devbox/agy/mcp_config.json
 
-# --- 5. config files (no secrets): env for idle-stop, rc.env for claude-rc
-cat > /etc/devbox/env <<EOV
+# --- 5. config files (no secrets): env for idle-stop (root-only), rc.env for agent daemons
+t=$(mktemp)
+cat > "$t" <<EOV
 DEVBOX_PROJECT=$NAME
 IDLE_MINUTES=$IDLE
 EOV
+install -o root -g root -m 0600 "$t" /etc/devbox/env
+rm -f "$t"
 cat > /etc/devbox/rc.env <<EOV
 DEVBOX_PROJECT=$NAME
 DEVBOX_SHARED=/data/shared
@@ -83,22 +110,49 @@ export UV_PYTHON_INSTALL_DIR=/data/cache/uv-python
 export PATH="$HOME/.local/bin:$PATH"
 EOV
 
-# --- 6. ~/.claude and ~/.claude.json live on /data (all as ubuntu)
+# --- 6. ~/.claude, ~/.claude.json, and ~/.gemini live on /data (all as ubuntu)
 as_u bash -euc '
   if [[ -d ~/.claude && ! -L ~/.claude ]]; then cp -an ~/.claude/. /data/claude/ && rm -rf ~/.claude; fi
   [[ -e /data/claude.json || ! -f ~/.claude.json || -L ~/.claude.json ]] || mv ~/.claude.json /data/claude.json
   [[ -e /data/claude.json ]] || echo "{}" > /data/claude.json
   ln -sfn /data/claude ~/.claude
   ln -sfn /data/claude.json ~/.claude.json
-'
+  if [[ -d ~/.gemini && ! -L ~/.gemini ]]; then cp -an ~/.gemini/. /data/gemini/ && rm -rf ~/.gemini; fi
+  ln -sfn /data/gemini ~/.gemini
+  # Mount targets for agy-rc.service policy files (contents are hidden from the daemon).
+  mkdir -p /data/gemini/antigravity-cli /data/gemini/config/plugins
+  for f in antigravity-cli/settings.json config/hooks.json config/mcp_config.json; do
+    [[ -e /data/gemini/$f ]] || echo "{}" > "/data/gemini/$f"
+  done
+  # Instance name shown in Remote Control (what `agy remote-control start --name` sets).
+  python3 -I - "$1" <<"EOP"
+import json, os, sys
+p = os.path.expanduser("~/.gemini/config/config.json")
+try:
+    with open(p) as f: c = json.load(f)
+except (FileNotFoundError, ValueError): c = {}
+if not isinstance(c, dict): c = {}
+u = c.get("userSettings")
+if not isinstance(u, dict): u = c["userSettings"] = {}
+stray = c.pop("cliRemoteControlHostname", None)  # earlier bootstrap wrote it at the top level
+if u.get("cliRemoteControlHostname") != sys.argv[1] or stray is not None:
+    u["cliRemoteControlHostname"] = sys.argv[1]
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    t = p + ".tmp"
+    with open(os.open(t, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump(c, f, indent=2)
+    os.replace(t, p)
+EOP
+  # Claude sandbox denyWrite targets must exist, or the agent could create them.
+  mkdir -p ~/.config/systemd ~/.config/git ~/.local/bin
+' _ "$NAME"
 
 # --- 7. git auth: the agent's own scoped token, readable by ubuntu (git push needs it).
 # Source: /etc/devbox/github_token (root 0600, pushed by `devbox secrets`). Token goes via stdin, not argv.
 TOKEN_FILE=/etc/devbox/github_token
 if [[ -s $TOKEN_FILE ]]; then
   printf 'https://x-access-token:%s@github.com\n' "$(< "$TOKEN_FILE")" |
-    as_u bash -euc 'umask 077; rm -f /data/git-credentials; cat > /data/git-credentials'
-  as_u git config --global credential.helper "store --file /data/git-credentials"
+    as_u bash -euc 'umask 077; t=$(mktemp /data/.git-credentials.XXXXXX); cat > "$t"; mv -f "$t" /data/git-credentials'
+  as_u env GIT_CONFIG_NOSYSTEM=1 git config --global credential.helper "store --file /data/git-credentials"
   # gh for PRs/CI logs, so the agent never handles the token itself (no keyring: plain hosts.yml).
   # Needs the read:org scope; non-fatal so a GitHub hiccup doesn't block Remote Control.
   as_u gh auth login --hostname github.com --with-token < "$TOKEN_FILE" || echo "gh login failed (token lacks read:org?)" >&2
@@ -106,43 +160,65 @@ else
   echo "no $TOKEN_FILE yet (run: devbox secrets $NAME); skipping git credentials and clone" >&2
 fi
 
-# --- 8. tools. Claude Code is installed by root and copied root-owned to /usr/local/bin,
-# so nothing running as ubuntu can swap the binary claude-rc executes. Updated each boot
-# (the in-app autoupdater is off via managed settings).
+# --- 8. tools. Claude Code and Antigravity CLI are installed by root and copied root-owned to /usr/local/bin,
+# so nothing running as ubuntu can swap the binaries the daemons execute. Updated each boot.
 # uv: reinstalled each boot so security fixes land. Fresh installer rather than `uv self update`,
 # which would run the ubuntu-owned binary outside the sandbox.
 as_u bash -o pipefail -c 'curl -LsSf https://astral.sh/uv/install.sh | sh' || echo "uv install failed; keeping current version" >&2
 if [[ -x /root/.local/bin/claude ]]; then
   /root/.local/bin/claude update || echo "claude update failed; keeping current version" >&2
 else
-  curl -fsSL https://claude.ai/install.sh | bash
+  bash -o pipefail -c 'curl -fsSL https://claude.ai/install.sh | bash'
 fi
 install -o root -g root -m 0755 "$(readlink -f /root/.local/bin/claude)" /usr/local/bin/claude
-rm -f "$H/.local/bin/claude" # older ubuntu-owned install would shadow it on PATH
+as_u rm -f "$H/.local/bin/claude" # older ubuntu-owned install would shadow it on PATH
+
+# agy is optional: a failed install leaves agy-rc down but must not block Claude's setup.
+if [[ -x /root/.local/bin/agy ]]; then
+  /root/.local/bin/agy update || echo "agy update failed; keeping current version" >&2
+else
+  bash -o pipefail -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash' || echo "agy install failed" >&2
+fi
+if [[ -x /root/.local/bin/agy ]]; then
+  install -o root -g root -m 0755 "$(readlink -f /root/.local/bin/agy)" /usr/local/bin/agy
+  /usr/local/bin/agy --version >/dev/null || echo "installed agy does not run standalone" >&2
+fi
+as_u rm -f "$H/.local/bin/agy" # older ubuntu-owned install would shadow it on PATH
 
 # --- 9. repo (no dependency install here: that would run agent-controlled code unsandboxed)
 if [[ ! -d /data/repo/.git && -s $TOKEN_FILE ]]; then
-  as_u git clone "https://github.com/$REPO.git" /data/repo || echo "clone failed (token set / invite accepted?)" >&2
+  as_u env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    git -c credential.helper="store --file /data/git-credentials" -c core.hooksPath=/dev/null \
+    clone "https://github.com/$REPO.git" /data/repo || echo "clone failed (token set / invite accepted?)" >&2
 fi
-# Prune session worktrees untouched for 7 days (sandboxed sessions can't delete siblings). Runs before
-# claude-rc starts, so no live session. Branches stay; only uncommitted work in stale worktrees is lost
-# (keepers belong in /data/shared). mtime only: never run git inside a worktree, since its .git file
-# is agent-controlled and could point at a gitdir whose config executes code outside the sandbox.
+# agy-rc.service mounts an empty read-only dir here (workspace hooks/MCP/plugins off).
+[[ -d /data/repo ]] && as_u mkdir -p /data/repo/.agents
+# Prune session worktrees untouched for 7 days (sandboxed sessions can't delete siblings).
+# Branches stay; only uncommitted work in stale worktrees is lost (keepers belong in /data/shared).
+# mtime only and skip symlinks: never run git inside a worktree or follow agent-controlled links.
 # ponytail: fixed 7 days, make it a project setting if a project needs longer.
 if [[ -d /data/repo/.git ]]; then
   as_u bash -c '
-    for wt in /data/repo/.claude/worktrees/*/; do
-      [[ -d $wt && -z $(find "$wt" -mtime -7 -print -quit) ]] && rm -rf --one-file-system "$wt"
+    for wt in /data/repo/.claude/worktrees/*; do
+      [[ ! -L $wt && -d $wt && -z $(find "$wt" -mtime -7 -print -quit) ]] && rm -rf --one-file-system "$wt"
     done
-    git -C /data/repo worktree prune' || echo "worktree prune failed" >&2
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+      git -C /data/repo -c core.fsmonitor=false -c core.hooksPath=/dev/null worktree prune' \
+    || echo "worktree prune failed" >&2
 fi
 
 # --- 10. services
-for f in setup-boot.service claude-rc.service idle-stop.service idle-stop.timer; do
+for f in setup-boot.service claude-rc.service agy-rc.service idle-stop.service idle-stop.timer; do
   install -m 0644 "$SRC/$f" "/etc/systemd/system/$f"
 done
 systemctl daemon-reload
-systemctl enable idle-stop.timer claude-rc.service
-# --no-block: claude-rc is ordered after this (still running) unit; a blocking restart would deadlock.
-systemctl restart --no-block claude-rc.service
+systemctl enable idle-stop.timer claude-rc.service agy-rc.service
+# --no-block: the rc units are ordered after this (still running) unit; a blocking restart would deadlock.
+systemctl restart --no-block claude-rc.service agy-rc.service
 systemctl start idle-stop.timer
+
+# No lingering user manager: it would start anything in ~/.config/systemd/user at boot, outside any
+# sandbox. Undo the earlier agy setup (`agy remote-control start` registers a user service).
+loginctl disable-linger "$U" || true
+as_u rm -f "$H/.config/systemd/user/default.target.wants/antigravity-cli-daemon.service"
+rm -rf /etc/systemd/user/antigravity-cli-daemon.service.d

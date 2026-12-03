@@ -3,9 +3,9 @@
 set -euo pipefail
 install -d -m 0755 /opt/devbox/scripts
 %{ for f, content in files ~}
-cat > /opt/devbox/scripts/${f} <<'DEVBOX_EOF'
+cat > /opt/devbox/scripts/${f} <<'DEVBOX_EOF_${sha1(content)}'
 ${content}
-DEVBOX_EOF
+DEVBOX_EOF_${sha1(content)}
 %{ endfor ~}
 chmod 0755 /opt/devbox/scripts/*.sh
 install -m 0644 /opt/devbox/scripts/setup-boot.service /etc/systemd/system/setup-boot.service

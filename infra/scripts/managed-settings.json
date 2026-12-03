@@ -4,13 +4,22 @@
   "allowedMcpServers": [],
   "env": { "DISABLE_AUTOUPDATER": "1" },
   "permissions": {
+    "defaultMode": "auto",
     "disableBypassPermissionsMode": "disable",
     "deny": [
       "Read(//etc/devbox/env)",
       "Read(//data/claude/.credentials.json)",
       "Read(~/.claude/.credentials.json)",
+      "Read(//data/gemini/**)",
+      "Read(~/.gemini/**)",
+      "Edit(//data/gemini/**)",
+      "Edit(~/.gemini/**)",
+      "Write(//data/gemini/**)",
+      "Write(~/.gemini/**)",
       "Edit(//data/claude/settings.json)",
       "Edit(~/.claude/settings.json)",
+      "Edit(//data/claude.json)",
+      "Edit(~/.claude.json)",
       "Edit(~/.bashrc)",
       "Edit(~/.profile)",
       "Edit(~/.bash_profile)",
@@ -18,11 +27,26 @@
       "Edit(~/.config/**)",
       "Edit(~/.local/**)",
       "Edit(//data/repo/.git/hooks/**)",
-      "Edit(//data/repo/.git/config)"
+      "Edit(//data/repo/.git/config)",
+      "Edit(//data/repo/.agents/**)",
+      "Write(//data/claude/settings.json)",
+      "Write(~/.claude/settings.json)",
+      "Write(//data/claude.json)",
+      "Write(~/.claude.json)",
+      "Write(~/.bashrc)",
+      "Write(~/.profile)",
+      "Write(~/.bash_profile)",
+      "Write(~/.gitconfig)",
+      "Write(~/.config/**)",
+      "Write(~/.local/**)",
+      "Write(//data/repo/.git/hooks/**)",
+      "Write(//data/repo/.git/config)",
+      "Write(//data/repo/.agents/**)"
     ]
   },
   "sandbox": {
     "enabled": true,
+    "autoAllowBashIfSandboxed": true,
     "failIfUnavailable": true,
     "allowUnsandboxedCommands": false,
     "enableWeakerNestedSandbox": false,
@@ -33,7 +57,27 @@
       "denyRead": [
         "/etc/devbox/env",
         "/data/claude/.credentials.json",
-        "~/.claude/.credentials.json"
+        "~/.claude/.credentials.json",
+        "/data/gemini",
+        "~/.gemini"
+      ],
+      "denyWrite": [
+        "/data/claude/settings.json",
+        "~/.claude/settings.json",
+        "/data/claude.json",
+        "~/.claude.json",
+        "/data/gemini",
+        "~/.gemini",
+        "~/.bashrc",
+        "~/.profile",
+        "~/.bash_profile",
+        "~/.gitconfig",
+        "~/.config/systemd",
+        "~/.config/git",
+        "~/.local/bin",
+        "/data/repo/.git/hooks",
+        "/data/repo/.git/config",
+        "/data/repo/.agents"
       ]
     },
     "network": {

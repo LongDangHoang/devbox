@@ -39,3 +39,39 @@ def test_scp_paths():
     for bad in (["a", "b"], [":/x", ":/y"], [":/x", "a", "."], ["a"]):
         with pytest.raises(SystemExit):
             scp_paths(bad, h)
+
+
+def test_script_files_skips_hidden_and_dirs(tmp_path):
+    from devbox.cli import script_files
+
+    (tmp_path / "bootstrap.sh").write_text("#!/bin/sh\n")
+    (tmp_path / ".DS_Store").write_text("junk")
+    (tmp_path / "subdir").mkdir()
+    assert [p.name for p in script_files(tmp_path)] == ["bootstrap.sh"]
+
+
+def test_region_and_repo_validation():
+    from devbox.cli import REGION_RE, REPO_RE
+
+    assert REGION_RE.fullmatch("ap-southeast-2")
+    assert not REGION_RE.fullmatch("us-east-1; id")
+    assert REPO_RE.fullmatch("owner/my-repo.1")
+    assert not REPO_RE.fullmatch("owner/repo;rm -rf /")
+    assert not REPO_RE.fullmatch("just-a-name")
+    assert REPO_RE.fullmatch("owner/.github")
+    for bad in ("../..", "./x", "owner/..", "owner/.", "own.er/x"):
+        assert not REPO_RE.fullmatch(bad)
+
+
+def test_ssh_opts_isolates_local_config(monkeypatch):
+    from devbox import cli
+
+    monkeypatch.setattr(cli, "REGION", "us-west-2")
+    monkeypatch.setattr(cli, "run", lambda *a, **kw: "")
+    monkeypatch.setattr(cli, "aws", lambda *a, **kw: "")
+    with cli.ssh_opts("i-1234", "ubuntu") as opts:
+        assert "-F" in opts and "/dev/null" in opts
+        assert "ForwardAgent=no" in opts
+        assert "ForwardX11=no" in opts
+        assert "ClearAllForwardings=yes" in opts
+        assert "AddKeysToAgent=no" in opts

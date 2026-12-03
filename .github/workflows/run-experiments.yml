@@ -73,7 +73,7 @@ jobs:
           [[ "$IN_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "sha must be a full 40-char lowercase hex SHA"; exit 1; }
           [[ "$IN_JOBS" =~ ^[A-Za-z0-9_./,-]+$ && "$IN_JOBS" != *..* ]] || { echo "bad jobs"; exit 1; }
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           enable-cache: false
 
@@ -81,7 +81,7 @@ jobs:
         # before checkout + --no-config: repo files can't influence the install
         run: uv tool install --no-config modal --with pydantic --with pyyaml  # modal_app loads the config locally
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
@@ -155,7 +155,7 @@ jobs:
                   log += line
               if p.wait():
                   sys.exit(f"{n}: modal run exited {p.returncode}")
-              url = re.search(r"https://modal\.com/\S+", log)
+              url = re.search(r"https://modal\.com/[A-Za-z0-9_./?=&%-]+", log)
               summary.write(f"- {n}: {url[0] if url else 'no URL found'}\n")
               summary.flush()
               print("::endgroup::", flush=True)
