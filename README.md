@@ -200,7 +200,7 @@ Claude Remote Control runs headless (`claude-rc.service`): it exits with "Worksp
 
 - **Claude Code:** sandbox (`autoAllowBashIfSandboxed`), `defaultMode: "auto"`, deny paths and network allowlist are enforced by `/etc/claude-code/managed-settings.json` (from `infra/scripts/managed-settings.json`). The project's `.claude/settings.json` can't loosen them.
 - **Antigravity CLI:** agy has no root-enforced settings layer, so `agy-rc.service` bind-mounts root-owned files read-only over agy's own config on every start: `settings.json` (from `infra/scripts/agy-settings.json`: terminal sandbox on, `agentMode: "auto"`, `proceed-in-sandbox`, matching `read_url` domain allowlist, deny rules), and empty hooks, MCP and plugin config, both global (`~/.gemini/config`) and workspace (`/data/repo/.agents`). Hooks, MCP servers and plugins are therefore off for the daemon. Your own interactive `agy` uses the files on disk.
-- **Isolation:** systemd hides `/data/gemini` from `claude-rc` and `/data/claude` from `agy-rc` (`InaccessiblePaths`), so neither agent can read the other's credentials, sandboxed or not. Both share `/data/shared` and `/data/cache`.
+- **Isolation:** systemd hides `/data/gemini` from `claude-rc` and `/data/claude` from `agy-rc` (`InaccessiblePaths`), and locks `/data/repo/.git/config` and `/data/repo/.git/hooks` read-only for both daemons. System `/etc/gitconfig` sets `branch.autoSetupMerge = false` and `push.default = current`, so branching, `git worktree add` (e.g. under `/data/worktrees/<topic>`, pruned after 7 days of inactivity), and `git push` work without touching `.git/config` or hooks. Both agents share `/data/shared` and `/data/cache`.
 
 To change a policy, edit the file in `infra/scripts/`, then run `devbox sync my-proj`.
 

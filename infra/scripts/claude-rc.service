@@ -4,6 +4,9 @@ After=network-online.target setup-boot.service
 Wants=network-online.target
 # Never start if bootstrap (sudo removal, managed settings) failed.
 Requires=setup-boot.service
+# Mount target below must exist (the repo is cloned). Otherwise skip rather than let systemd create
+# it as root, which would block the clone; bootstrap restarts this unit once the repo exists.
+ConditionPathIsDirectory=/data/repo/.git/hooks
 
 [Service]
 User=ubuntu
@@ -12,6 +15,9 @@ NoNewPrivileges=yes
 WorkingDirectory=/data/repo
 # rc.env holds DEVBOX_PROJECT, PATH, cache dirs only (no secrets, no ANTHROPIC_* vars).
 EnvironmentFile=/etc/devbox/rc.env
+# Lock .git/config and .git/hooks at the mount level while keeping refs/objects/worktrees writable.
+ReadOnlyPaths=-/data/repo/.git/config
+BindReadOnlyPaths=-/etc/devbox/empty:/data/repo/.git/hooks
 # Antigravity's state and credentials don't exist for Claude, through any tool or shell.
 InaccessiblePaths=-/data/gemini
 # `claude remote-control` needs a TTY (workspace-trust check); `script` provides a pty.

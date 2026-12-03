@@ -4,11 +4,12 @@
   "enableTerminalSandbox": true,
   "toolPermission": "proceed-in-sandbox",
   "allowNonWorkspaceAccess": false,
-  "trustedWorkspaces": ["/data/repo"],
+  "trustedWorkspaces": ["/data/repo", "/data/worktrees"],
   "permissions": {
     "allow": [
       "write_file(/data/cache)",
       "write_file(/data/shared)",
+      "write_file(/data/worktrees)",
       "read_url(github.com)",
       "read_url(githubusercontent.com)",
       "read_url(pypi.org)",

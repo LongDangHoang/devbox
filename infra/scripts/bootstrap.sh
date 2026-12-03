@@ -43,7 +43,7 @@ blkid "$dev" >/dev/null || mkfs.ext4 -L devbox-data "$dev"   # format only if no
 mkdir -p /data
 mountpoint -q /data || mount "$dev" /data
 chown "$U:$U" /data   # fs root of our volume; everything below is created by ubuntu
-as_u mkdir -p /data/cache /data/claude /data/gemini /data/shared
+as_u mkdir -p /data/cache /data/claude /data/gemini /data/shared /data/worktrees
 
 # --- 4. packages (bwrap+socat: Claude Code & agy sandboxes; Node for project tooling; gh root-owned)
 apt-get update -qq
@@ -81,10 +81,14 @@ fi
 install -D -o root -g root -m 0644 "$SRC/managed-settings.json" /etc/claude-code/managed-settings.json
 # Antigravity CLI policy: agy-rc.service bind-mounts these read-only over agy's own config files
 # (agy has no root-enforced settings layer). Empty hooks/MCP/plugins = all disabled.
-install -d -o root -g root -m 0755 /etc/devbox/agy /etc/devbox/agy/empty
+install -d -o root -g root -m 0755 /etc/devbox/empty /etc/devbox/agy
 install -o root -g root -m 0644 "$SRC/agy-settings.json" /etc/devbox/agy/settings.json
 echo '{}' > /etc/devbox/agy/hooks.json
 echo '{}' > /etc/devbox/agy/mcp_config.json
+
+# System-wide git defaults so branching, worktrees, and `git push` never need to write .git/config.
+git config --system branch.autoSetupMerge false
+git config --system push.default current
 
 # --- 5. config files (no secrets): env for idle-stop (root-only), rc.env for agent daemons
 t=$(mktemp)
@@ -191,15 +195,16 @@ if [[ ! -d /data/repo/.git && -s $TOKEN_FILE ]]; then
     git -c credential.helper="store --file /data/git-credentials" -c core.hooksPath=/dev/null \
     clone "https://github.com/$REPO.git" /data/repo || echo "clone failed (token set / invite accepted?)" >&2
 fi
-# agy-rc.service mounts an empty read-only dir here (workspace hooks/MCP/plugins off).
+# Mount targets for agy-rc / claude-rc (workspace hooks/MCP/plugins and git hooks off).
 [[ -d /data/repo ]] && as_u mkdir -p /data/repo/.agents
+[[ -d /data/repo/.git ]] && as_u mkdir -p /data/repo/.git/hooks
 # Prune session worktrees untouched for 7 days (sandboxed sessions can't delete siblings).
 # Branches stay; only uncommitted work in stale worktrees is lost (keepers belong in /data/shared).
 # mtime only and skip symlinks: never run git inside a worktree or follow agent-controlled links.
 # ponytail: fixed 7 days, make it a project setting if a project needs longer.
 if [[ -d /data/repo/.git ]]; then
   as_u bash -c '
-    for wt in /data/repo/.claude/worktrees/*; do
+    for wt in /data/repo/.claude/worktrees/* /data/worktrees/*; do
       [[ ! -L $wt && -d $wt && -z $(find "$wt" -mtime -7 -print -quit) ]] && rm -rf --one-file-system "$wt"
     done
     GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \

@@ -53,7 +53,7 @@
     "enableWeakerNetworkIsolation": false,
     "filesystem": {
       "allowManagedReadPathsOnly": true,
-      "allowWrite": ["/data/cache", "/data/shared"],
+      "allowWrite": ["/data/cache", "/data/shared", "/data/worktrees"],
       "denyRead": [
         "/etc/devbox/env",
         "/data/claude/.credentials.json",
