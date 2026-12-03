@@ -4,6 +4,7 @@
   "allowedMcpServers": [],
   "env": { "DISABLE_AUTOUPDATER": "1" },
   "permissions": {
+    "defaultMode": "auto",
     "disableBypassPermissionsMode": "disable",
     "deny": [
       "Read(//etc/devbox/env)",
@@ -45,6 +46,7 @@
   },
   "sandbox": {
     "enabled": true,
+    "autoAllowBashIfSandboxed": true,
     "failIfUnavailable": true,
     "allowUnsandboxedCommands": false,
     "enableWeakerNestedSandbox": false,
@@ -55,13 +57,17 @@
       "denyRead": [
         "/etc/devbox/env",
         "/data/claude/.credentials.json",
-        "~/.claude/.credentials.json"
+        "~/.claude/.credentials.json",
+        "/data/gemini",
+        "~/.gemini"
       ],
       "denyWrite": [
         "/data/claude/settings.json",
         "~/.claude/settings.json",
         "/data/claude.json",
         "~/.claude.json",
+        "/data/gemini",
+        "~/.gemini",
         "~/.bashrc",
         "~/.profile",
         "~/.bash_profile",

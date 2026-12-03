@@ -49,9 +49,11 @@ as_u mkdir -p /data/cache /data/claude /data/gemini /data/shared
 apt-get update -qq
 apt-get install -y -qq git curl ca-certificates build-essential python3 nodejs bubblewrap socat ec2-instance-connect gh
 
-# Ubuntu 24.04 blocks bwrap userns by default; allow it (per sandboxing docs).
-if [[ $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0) == 1 && ! -f /etc/apparmor.d/bwrap ]]; then
-  cat > /etc/apparmor.d/bwrap <<'EOP'
+# Ubuntu 24.04 blocks unprivileged userns by default; allow it for bwrap (Claude) and agy.
+if [[ $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0) == 1 ]]; then
+  reload_aa=0
+  if [[ ! -f /etc/apparmor.d/bwrap ]]; then
+    cat > /etc/apparmor.d/bwrap <<'EOP'
 abi <abi/4.0>,
 include <tunables/global>
 profile bwrap /usr/bin/bwrap flags=(unconfined) {
@@ -59,7 +61,20 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
   include if exists <local/bwrap>
 }
 EOP
-  systemctl reload apparmor || true
+    reload_aa=1
+  fi
+  if [[ ! -f /etc/apparmor.d/agy ]]; then
+    cat > /etc/apparmor.d/agy <<'EOP'
+abi <abi/4.0>,
+include <tunables/global>
+profile agy /usr/local/bin/agy flags=(unconfined) {
+  userns,
+  include if exists <local/agy>
+}
+EOP
+    reload_aa=1
+  fi
+  ((reload_aa)) && { systemctl reload apparmor || true; }
 fi
 
 # Org-level Claude Code policy (sandbox, network allowlist, credential deny-reads). Root-owned.
@@ -69,7 +84,7 @@ install -D -o root -g root -m 0644 "$SRC/managed-settings.json" /etc/claude-code
 install -d -o root -g root -m 0755 /etc/devbox/agy /etc/devbox/agy/empty
 install -o root -g root -m 0644 "$SRC/agy-settings.json" /etc/devbox/agy/settings.json
 echo '{}' > /etc/devbox/agy/hooks.json
-: > /etc/devbox/agy/mcp_config.json   # empty, as agy creates it
+echo '{}' > /etc/devbox/agy/mcp_config.json
 
 # --- 5. config files (no secrets): env for idle-stop (root-only), rc.env for agent daemons
 t=$(mktemp)
@@ -116,6 +131,7 @@ p = os.path.expanduser("~/.gemini/config/config.json")
 try:
     with open(p) as f: c = json.load(f)
 except (FileNotFoundError, ValueError): c = {}
+if not isinstance(c, dict): c = {}
 if c.get("cliRemoteControlHostname") != sys.argv[1]:
     c["cliRemoteControlHostname"] = sys.argv[1]
     os.makedirs(os.path.dirname(p), exist_ok=True)

@@ -8,9 +8,18 @@
   "permissions": {
     "allow": [
       "write_file(/data/cache)",
-      "write_file(/data/shared)"
+      "write_file(/data/shared)",
+      "read_url(github.com)",
+      "read_url(githubusercontent.com)",
+      "read_url(pypi.org)",
+      "read_url(files.pythonhosted.org)",
+      "read_url(download.pytorch.org)",
+      "read_url(astral.sh)",
+      "read_url(huggingface.co)",
+      "read_url(hf.co)"
     ],
     "deny": [
+      "read_url(169.254.169.254)",
       "read_file(/etc/devbox/env)",
       "read_file(/data/claude)",
       "read_file(/data/claude.json)",

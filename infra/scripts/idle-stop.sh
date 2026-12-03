@@ -14,7 +14,7 @@ up_min=$(awk '{print int($1/60)}' /proc/uptime)
 [[ -n $(who) ]] && stay "login session"
 pgrep -f 'sshd: .*@' >/dev/null && stay "ssh session"
 # Only paths that change when someone works count: daemons keep logs, presence and caches fresh.
-for path in /data/claude /data/gemini/antigravity-cli/{conversations,brain,history.jsonl}; do
+for path in /data/claude /data/gemini/antigravity/{conversations,brain} /data/gemini/antigravity-cli/{conversations,brain,history.jsonl}; do
   if [[ -e $path && -n $(runuser -u ubuntu -- find "$path" -mmin "-$N" ! -name '*.log' -print -quit 2>/dev/null) ]]; then
     stay "$path modified in last ${N}m"
   fi

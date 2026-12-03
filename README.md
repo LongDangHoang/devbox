@@ -198,8 +198,8 @@ Claude Remote Control runs headless (`claude-rc.service`): it exits with "Worksp
 
 **Agent settings & egress allowlist:** both agents run as `ubuntu` (no sudo) from root-owned system units, root-owned binaries and root-owned policy, so nothing an agent writes changes how it runs next time.
 
-- **Claude Code:** sandbox, deny paths and network allowlist are enforced by `/etc/claude-code/managed-settings.json` (from `infra/scripts/managed-settings.json`). The project's `.claude/settings.json` can't loosen them.
-- **Antigravity CLI:** agy has no root-enforced settings layer, so `agy-rc.service` bind-mounts root-owned files read-only over agy's own config on every start: `settings.json` (from `infra/scripts/agy-settings.json`: terminal sandbox on, `proceed-in-sandbox`, deny rules), and empty hooks, MCP and plugin config, both global (`~/.gemini/config`) and workspace (`/data/repo/.agents`). Hooks, MCP servers and plugins are therefore off for the daemon. Your own interactive `agy` uses the files on disk.
+- **Claude Code:** sandbox (`autoAllowBashIfSandboxed`), `defaultMode: "auto"`, deny paths and network allowlist are enforced by `/etc/claude-code/managed-settings.json` (from `infra/scripts/managed-settings.json`). The project's `.claude/settings.json` can't loosen them.
+- **Antigravity CLI:** agy has no root-enforced settings layer, so `agy-rc.service` bind-mounts root-owned files read-only over agy's own config on every start: `settings.json` (from `infra/scripts/agy-settings.json`: terminal sandbox on, `agentMode: "auto"`, `proceed-in-sandbox`, matching `read_url` domain allowlist, deny rules), and empty hooks, MCP and plugin config, both global (`~/.gemini/config`) and workspace (`/data/repo/.agents`). Hooks, MCP servers and plugins are therefore off for the daemon. Your own interactive `agy` uses the files on disk.
 - **Isolation:** systemd hides `/data/gemini` from `claude-rc` and `/data/claude` from `agy-rc` (`InaccessiblePaths`), so neither agent can read the other's credentials, sandboxed or not. Both share `/data/shared` and `/data/cache`.
 
 To change a policy, edit the file in `infra/scripts/`, then run `devbox sync my-proj`.
