@@ -8,17 +8,28 @@ StartLimitIntervalSec=0
 # Bootstrap creates these mount targets as ubuntu. If one is missing, skip rather than let systemd
 # create it as root inside agent-owned dirs; the next bootstrap (or `devbox sync`) recreates it.
 ConditionPathIsDirectory=/data/repo/.agents
+ConditionPathIsDirectory=/data/repo/.agent
+ConditionPathIsDirectory=/data/repo/_agents
+ConditionPathIsDirectory=/data/repo/_agent
+# A symlink here could be swapped for a real folder after the mount.
+ConditionPathIsSymbolicLink=!/data/repo/.agents
+ConditionPathIsSymbolicLink=!/data/repo/.agent
+ConditionPathIsSymbolicLink=!/data/repo/_agents
+ConditionPathIsSymbolicLink=!/data/repo/_agent
 ConditionPathIsDirectory=/data/repo/.git/hooks
 ConditionPathIsDirectory=/data/gemini/config/plugins
 ConditionPathExists=/data/gemini/antigravity-cli/settings.json
 ConditionPathExists=/data/gemini/config/hooks.json
 ConditionPathExists=/data/gemini/config/mcp_config.json
+ConditionPathExists=/data/gemini/config/AGENTS.md
 
 [Service]
 User=ubuntu
 # Nothing in the agent's process tree can gain privileges (setuid sudo/su/crontab, file caps).
 NoNewPrivileges=yes
 WorkingDirectory=/data/repo
+# Secrets from `devbox secrets <name> KEY` (root-owned). Before rc.env, so rc.env wins.
+EnvironmentFile=-/etc/devbox/secrets.d/*.env
 # rc.env holds DEVBOX_PROJECT, PATH, cache dirs only (no secrets).
 EnvironmentFile=/etc/devbox/rc.env
 Environment=HOME=/home/ubuntu AGY_CLI_DISABLE_AUTO_UPDATE=1
@@ -27,12 +38,18 @@ Environment=HOME=/home/ubuntu AGY_CLI_DISABLE_AUTO_UPDATE=1
 # systemd enforces one: root-owned files bind-mounted read-only over agy's own config, re-applied on
 # every (re)start. The daemon and every process it spawns see these and can't unmount them.
 BindReadOnlyPaths=/etc/devbox/agy/settings.json:/data/gemini/antigravity-cli/settings.json
+# Global instructions (agent-guide.md); Claude gets the same text in /etc/claude-code/CLAUDE.md.
+BindReadOnlyPaths=/etc/devbox/agy/AGENTS.md:/data/gemini/config/AGENTS.md
 # Hooks, MCP servers and plugins are disabled entirely (agy has no switch for this): their global
 # and workspace config locations are empty and read-only. Hooks would run outside agy's sandbox.
 BindReadOnlyPaths=/etc/devbox/agy/hooks.json:/data/gemini/config/hooks.json
 BindReadOnlyPaths=/etc/devbox/agy/mcp_config.json:/data/gemini/config/mcp_config.json
 BindReadOnlyPaths=/etc/devbox/empty:/data/gemini/config/plugins
+# agy reads all four workspace folder names.
 BindReadOnlyPaths=/etc/devbox/empty:/data/repo/.agents
+BindReadOnlyPaths=/etc/devbox/empty:/data/repo/.agent
+BindReadOnlyPaths=/etc/devbox/empty:/data/repo/_agents
+BindReadOnlyPaths=/etc/devbox/empty:/data/repo/_agent
 # Lock .git/config and .git/hooks at the mount level while keeping refs/objects/worktrees writable.
 ReadOnlyPaths=-/data/repo/.git/config
 BindReadOnlyPaths=-/etc/devbox/empty:/data/repo/.git/hooks

@@ -29,6 +29,9 @@
       "Edit(//data/repo/.git/hooks/**)",
       "Edit(//data/repo/.git/config)",
       "Edit(//data/repo/.agents/**)",
+      "Edit(//data/repo/.agent/**)",
+      "Edit(//data/repo/_agents/**)",
+      "Edit(//data/repo/_agent/**)",
       "Write(//data/claude/settings.json)",
       "Write(~/.claude/settings.json)",
       "Write(//data/claude.json)",
@@ -41,7 +44,10 @@
       "Write(~/.local/**)",
       "Write(//data/repo/.git/hooks/**)",
       "Write(//data/repo/.git/config)",
-      "Write(//data/repo/.agents/**)"
+      "Write(//data/repo/.agents/**)",
+      "Write(//data/repo/.agent/**)",
+      "Write(//data/repo/_agents/**)",
+      "Write(//data/repo/_agent/**)"
     ]
   },
   "sandbox": {
@@ -77,7 +83,10 @@
         "~/.local/bin",
         "/data/repo/.git/hooks",
         "/data/repo/.git/config",
-        "/data/repo/.agents"
+        "/data/repo/.agents",
+        "/data/repo/.agent",
+        "/data/repo/_agents",
+        "/data/repo/_agent"
       ]
     },
     "network": {

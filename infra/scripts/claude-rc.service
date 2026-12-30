@@ -13,6 +13,8 @@ User=ubuntu
 # Nothing in the agent's process tree can gain privileges (setuid sudo/su/crontab, file caps).
 NoNewPrivileges=yes
 WorkingDirectory=/data/repo
+# Secrets from `devbox secrets <name> KEY` (root-owned). Before rc.env, so rc.env wins.
+EnvironmentFile=-/etc/devbox/secrets.d/*.env
 # rc.env holds DEVBOX_PROJECT, PATH, cache dirs only (no secrets, no ANTHROPIC_* vars).
 EnvironmentFile=/etc/devbox/rc.env
 # Lock .git/config and .git/hooks at the mount level while keeping refs/objects/worktrees writable.

@@ -85,10 +85,24 @@ install -d -o root -g root -m 0755 /etc/devbox/empty /etc/devbox/agy
 install -o root -g root -m 0644 "$SRC/agy-settings.json" /etc/devbox/agy/settings.json
 echo '{}' > /etc/devbox/agy/hooks.json
 echo '{}' > /etc/devbox/agy/mcp_config.json
+# Instructions both agents load in every session: how gh, git, uv and the network work on this box.
+t=$(mktemp)
+{
+  cat "$SRC/agent-guide.md"
+  printf '\nAllowed domains:\n\n'
+  # shellcheck disable=SC2016 # the backticks are Markdown
+  python3 -I -c 'import json, sys
+for d in json.load(open(sys.argv[1]))["sandbox"]["network"]["allowedDomains"]: print(f"- `{d}`")' "$SRC/managed-settings.json"
+} > "$t"
+install -o root -g root -m 0644 "$t" /etc/claude-code/CLAUDE.md
+install -o root -g root -m 0644 "$t" /etc/devbox/agy/AGENTS.md
+rm -f "$t"
 
 # System-wide git defaults so branching, worktrees, and `git push` never need to write .git/config.
 git config --system branch.autoSetupMerge false
 git config --system push.default current
+# git gets the token from gh, which reads GH_TOKEN (section 7).
+git config --system credential.https://github.com.helper '!/usr/bin/gh auth git-credential'
 
 # --- 5. config files (no secrets): env for idle-stop (root-only), rc.env for agent daemons
 t=$(mktemp)
@@ -112,6 +126,11 @@ export XDG_CACHE_HOME=/data/cache
 export UV_CACHE_DIR=/data/cache/uv
 export UV_PYTHON_INSTALL_DIR=/data/cache/uv-python
 export PATH="$HOME/.local/bin:$PATH"
+# Custom secrets from `devbox secrets` (root:ubuntu 0640, so unreadable and skipped for admin).
+for f in /etc/devbox/secrets.d/*.env; do
+  if [ -r "$f" ]; then set -a; . "$f"; set +a; fi
+done
+unset f
 EOV
 
 # --- 6. ~/.claude, ~/.claude.json, and ~/.gemini live on /data (all as ubuntu)
@@ -128,6 +147,7 @@ as_u bash -euc '
   for f in antigravity-cli/settings.json config/hooks.json config/mcp_config.json; do
     [[ -e /data/gemini/$f ]] || echo "{}" > "/data/gemini/$f"
   done
+  [[ -e /data/gemini/config/AGENTS.md ]] || : > /data/gemini/config/AGENTS.md
   # Instance name shown in Remote Control (what `agy remote-control start --name` sets).
   python3 -I - "$1" <<"EOP"
 import json, os, sys
@@ -150,19 +170,27 @@ EOP
   mkdir -p ~/.config/systemd ~/.config/git ~/.local/bin
 ' _ "$NAME"
 
-# --- 7. git auth: the agent's own scoped token, readable by ubuntu (git push needs it).
+# --- 7. GitHub auth: the agent's own scoped token, readable by ubuntu (gh and git push need it).
 # Source: /etc/devbox/github_token (root 0600, pushed by `devbox secrets`). Token goes via stdin, not argv.
+# GH_TOKEN reaches both agents and login shells like the custom secrets; git asks gh for it (section 4).
+# Files under ~/.config or /data wouldn't do: agy's sandbox hides them.
 TOKEN_FILE=/etc/devbox/github_token
-if [[ -s $TOKEN_FILE ]]; then
-  printf 'https://x-access-token:%s@github.com\n' "$(< "$TOKEN_FILE")" |
-    as_u bash -euc 'umask 077; t=$(mktemp /data/.git-credentials.XXXXXX); cat > "$t"; mv -f "$t" /data/git-credentials'
-  as_u env GIT_CONFIG_NOSYSTEM=1 git config --global credential.helper "store --file /data/git-credentials"
-  # gh for PRs/CI logs, so the agent never handles the token itself (no keyring: plain hosts.yml).
+GH_ENV=/etc/devbox/secrets.d/GH_TOKEN.env
+TOKEN=$(cat "$TOKEN_FILE" 2>/dev/null || true)
+if [[ $TOKEN =~ ^[A-Za-z0-9_]+$ ]]; then
+  install -d -o root -g root -m 0755 /etc/devbox/secrets.d
+  printf "GH_TOKEN='%s'\n" "$TOKEN" | install -o root -g "$U" -m 0640 /dev/stdin "$GH_ENV"
+  # Fallback login for processes without GH_TOKEN (no keyring: plain hosts.yml).
   # Needs the read:org scope; non-fatal so a GitHub hiccup doesn't block Remote Control.
-  as_u gh auth login --hostname github.com --with-token < "$TOKEN_FILE" || echo "gh login failed (token lacks read:org?)" >&2
+  as_u gh auth login --hostname github.com --with-token <<< "$TOKEN" || echo "gh login failed (token lacks read:org?)" >&2
 else
-  echo "no $TOKEN_FILE yet (run: devbox secrets $NAME); skipping git credentials and clone" >&2
+  rm -f "$GH_ENV"   # never keep serving an older token
+  echo "no valid token in $TOKEN_FILE (run: devbox secrets $NAME GITHUB_TOKEN); skipping GitHub auth and clone" >&2
 fi
+unset TOKEN
+# Earlier versions kept a second copy for git's `store` helper, which warns inside read-only sandboxes.
+as_u env GIT_CONFIG_NOSYSTEM=1 git config --global --unset-all credential.helper '^store --file /data/git-credentials$' || true
+as_u rm -f /data/git-credentials
 
 # --- 8. tools. Claude Code and Antigravity CLI are installed by root and copied root-owned to /usr/local/bin,
 # so nothing running as ubuntu can swap the binaries the daemons execute. Updated each boot.
@@ -190,13 +218,21 @@ fi
 as_u rm -f "$H/.local/bin/agy" # older ubuntu-owned install would shadow it on PATH
 
 # --- 9. repo (no dependency install here: that would run agent-controlled code unsandboxed)
-if [[ ! -d /data/repo/.git && -s $TOKEN_FILE ]]; then
-  as_u env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-    git -c credential.helper="store --file /data/git-credentials" -c core.hooksPath=/dev/null \
-    clone "https://github.com/$REPO.git" /data/repo || echo "clone failed (token set / invite accepted?)" >&2
+if [[ ! -d /data/repo/.git && -s $GH_ENV ]]; then
+  as_u env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null bash -euc '
+    set -a; . "$1"; set +a
+    git -c credential.helper="!/usr/bin/gh auth git-credential" -c core.hooksPath=/dev/null \
+      clone "https://github.com/$2.git" /data/repo
+  ' _ "$GH_ENV" "$REPO" || echo "clone failed (token set / invite accepted?)" >&2
 fi
 # Mount targets for agy-rc / claude-rc (workspace hooks/MCP/plugins and git hooks off).
-[[ -d /data/repo ]] && as_u mkdir -p /data/repo/.agents
+# agy-rc refuses to start if one is a symlink or a file, so drop symlinks; a stray file only blocks agy.
+if [[ -d /data/repo ]]; then
+  as_u bash -c 'cd /data/repo && for d in .agents .agent _agents _agent; do
+    [[ ! -L $d ]] || rm -f "$d"
+    mkdir -p "$d" || echo "agy-rc will not start: /data/repo/$d is not a folder" >&2
+  done'
+fi
 [[ -d /data/repo/.git ]] && as_u mkdir -p /data/repo/.git/hooks
 # Prune session worktrees untouched for 7 days (sandboxed sessions can't delete siblings).
 # Branches stay; only uncommitted work in stale worktrees is lost (keepers belong in /data/shared).

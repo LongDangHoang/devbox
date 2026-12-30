@@ -27,6 +27,25 @@ REGION = ""  # set in main(): --region or `region` in terraform.tfvars
 REGION_RE = re.compile(r"[a-z0-9-]+")
 # GitHub owner: alphanumerics and hyphens; repo name: also _ and ., but not "." or "..".
 REPO_RE = re.compile(r"[A-Za-z0-9-]+/(?!\.\.?$)[A-Za-z0-9_.-]+")
+# Hostname or *.hostname. The last label starts with a letter, so IPs (e.g. IMDS) don't match.
+DOMAIN_RE = re.compile(r"(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]")
+# `devbox secrets`: these have their own destination; any other name is an env var for the agents.
+BUILTIN_SECRETS = ("GITHUB_TOKEN", "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
+SECRETS_DIR = "/etc/devbox/secrets.d"  # also in bootstrap.sh and the *-rc.service units
+# The suffix keeps out names that change how programs run (PATH, LD_PRELOAD, BASH_ENV, *_BASE_URL).
+SECRET_RE = re.compile(r"[A-Z][A-Z0-9_]*_(KEY|TOKEN|SECRET|PASSWORD)")
+# Files hold NAME='value', read by both systemd and sh: no single quote, backslash or newline.
+SECRET_VALUE_RE = re.compile(r"[ -&(-\[\]-~]+")
+GITHUB_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")  # same check as bootstrap.sh
+NOT_ON_BOX = {
+    "ANTHROPIC_": "would override the claude.ai login Remote Control needs",
+    "CLAUDE_": "would override the claude.ai login Remote Control needs",
+    "GH_": "use GITHUB_TOKEN to replace the agent's GitHub token",
+    "GITHUB_": "use GITHUB_TOKEN to replace the agent's GitHub token",
+    "MODAL_": "the agent must not hold Modal credentials",
+    "WANDB_": "W&B is a Modal secret: modal secret create wandb WANDB_API_KEY=<key>",
+    "AWS_": "the box must not hold AWS credentials",
+}
 
 
 def die(msg: str):
@@ -324,6 +343,9 @@ def cmd_open(a):
 
 def cmd_cp(a):
     """scp -r as ubuntu, so copied files belong to the agent user."""
+    scp_paths(a.paths, "")  # catch bad arguments before starting the box
+    if missing := [p for p in a.paths[:-1] if not p.startswith(":") and not Path(p).exists()]:
+        die(f"no such file or folder: {', '.join(missing)}")
     iid = connect(a.name)
     paths = scp_paths(a.paths, f"ubuntu@{iid}")
     with ssh_opts(iid, "ubuntu") as opts:
@@ -347,24 +369,160 @@ def cmd_status(a):
     print(iid, state(iid))
 
 
+def secret_name_error(name: str) -> str | None:
+    """Why `name` can't be a custom box secret, or None if it can."""
+    for prefix, why in NOT_ON_BOX.items():
+        if name.startswith(prefix):
+            return f"{name}: {why}"
+    if not SECRET_RE.fullmatch(name):
+        return "secret names must look like OPENROUTER_API_KEY (ending in _KEY, _TOKEN, _SECRET or _PASSWORD)"
+    return None
+
+
+def set_github_token(iid: str, tok: str):
+    """Store the token and re-run setup, which also restarts the agents."""
+    cmd = (
+        "sudo install -D -o root -g root -m 0600 /dev/stdin /etc/devbox/github_token"
+        " && sudo systemctl restart setup-boot.service"
+    )
+    if ssh(iid, cmd, input=tok):
+        die("failed to store the token on the box")
+    print("  stored on the box and re-ran setup (git credentials, clone)")
+
+
+def apply_secrets(iid: str, name: str, restart: bool = True):
+    """Agents read their secrets only at start. Boxes set up before SECRETS_DIR existed need a sync first."""
+    if ssh(iid, f"grep -qF {SECRETS_DIR} /etc/systemd/system/claude-rc.service", input=""):
+        die(f"secrets updated, but the box's scripts are too old to load them; run: devbox sync {name}")
+    if restart and ssh(iid, "sudo systemctl restart claude-rc agy-rc", input=""):
+        die("secrets updated, but restarting the agents failed")
+    print("Restarted the agents. In shells that are already open, log in again to pick up the change.")
+
+
 def cmd_secrets(a):
-    """Values go only through subprocess stdin: never argv, disk, shell history or Terraform."""
+    """Values go only through subprocess stdin: never argv, local disk, shell history or Terraform.
+
+    Custom secrets are one root-owned file each in SECRETS_DIR. Root writes only there, never to a path
+    the agent controls; the agent can read its secrets but not change what the next start loads."""
     repo = load_project(a.name)["repo"]
-    print("Empty input skips a secret. Input is hidden.")
-    if tok := getpass.getpass("Agent machine-user token (-> box /etc/devbox/github_token): "):
+    if a.list:
+        if a.keys or a.rm:
+            die("--list takes no secret names and can't be combined with --rm")
+        if ssh(
+            connect(a.name),
+            f"ls {SECRETS_DIR} 2>/dev/null | sed '/^GH_TOKEN[.]env$/d; s/[.]env$//'",
+            input="",
+        ):
+            die("could not list the box's secrets")
+        return
+    if a.rm and not a.keys:
+        die("--rm needs at least one secret name")
+    keys = list(dict.fromkeys(a.keys or BUILTIN_SECRETS))
+    custom = [k for k in keys if k not in BUILTIN_SECRETS]
+    if a.rm and len(custom) != len(keys):
+        die(f"--rm works only on custom secrets; revoke {', '.join(BUILTIN_SECRETS)} at the provider")
+    for k in custom:
+        if err := secret_name_error(k):
+            die(err)
+
+    if a.rm:
         iid = connect(a.name)
-        cmd = (
-            "sudo install -D -o root -g root -m 0600 /dev/stdin /etc/devbox/github_token"
-            " && sudo systemctl restart setup-boot.service"
-        )
-        if ssh(iid, cmd, input=tok):
-            die("failed to store the token on the box")
-        print("  stored on the box and re-ran setup (git credentials, clone)")
-    for s in ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"):
-        if val := getpass.getpass(f"{s} (-> {repo} env modal): "):
-            run("gh", "secret", "set", s, "--env", "modal", "--repo", repo, input=val)
-    print("W&B (if used) is a Modal secret, never a GitHub one. With the Modal CLI on the")
-    print("dedicated workspace, run once:  modal secret create wandb WANDB_API_KEY=<key>")
+        files = " ".join(f"{SECRETS_DIR}/{k}.env" for k in custom)
+        # ls names any missing file on stderr; then nothing is removed and the agents keep running.
+        if ssh(iid, f"ls -- {files} >/dev/null && sudo rm -f -- {files}", input=""):
+            die(f"nothing removed; see `devbox secrets {a.name} --list`")
+        apply_secrets(iid, a.name)
+        return
+
+    # Prompt for (and check) everything before the slow part, starting the box.
+    print("Empty input skips a secret. Input is hidden.")
+    where = {"GITHUB_TOKEN": "agent machine-user token -> box, root-only"}
+    where |= dict.fromkeys(BUILTIN_SECRETS[1:], f"-> {repo} env modal")
+    vals = {}
+    for k in keys:
+        if val := getpass.getpass(f"{k} ({where.get(k, '-> box, READABLE BY THE AGENT')}): ").strip():
+            if k == "GITHUB_TOKEN" and not GITHUB_TOKEN_RE.fullmatch(val):
+                die("GITHUB_TOKEN: a GitHub token has only letters, digits and underscores")
+            if k in custom and not SECRET_VALUE_RE.fullmatch(val):
+                die(f"{k}: value must be printable ASCII without single quotes or backslashes")
+            vals[k] = val
+
+    for k in BUILTIN_SECRETS[1:]:
+        if k in vals:
+            run("gh", "secret", "set", k, "--env", "modal", "--repo", repo, input=vals[k])
+    to_box = [k for k in custom if k in vals]
+    new_token = vals.get("GITHUB_TOKEN")
+    if to_box or new_token:
+        iid = connect(a.name)
+    for k in to_box:
+        cmd = f"sudo install -D -o root -g ubuntu -m 0640 /dev/stdin {SECRETS_DIR}/{k}.env"
+        if ssh(iid, cmd, input=f"{k}='{vals[k]}'\n"):
+            die(f"failed to store {k} on the box")
+        print(f"  stored {k} on the box")
+    if new_token:
+        set_github_token(iid, new_token)
+    if to_box:
+        apply_secrets(iid, a.name, restart=not new_token)
+        print("Sandboxed commands reach only allowlisted domains (`devbox network`). For a new API:")
+        print(f"  devbox network allow <domain> --sync {a.name}")
+    if not a.keys:
+        print("W&B (if used) is a Modal secret, never a GitHub one. With the Modal CLI on the")
+        print("dedicated workspace, run once:  modal secret create wandb WANDB_API_KEY=<key>")
+
+
+def set_domains(domains: list[str], scripts_dir: Path = SCRIPTS):
+    """Write the allowlist into both agents' policies. Claude's list is the source; agy's `read_url` rules
+    are derived from it (they always cover subdomains, so `x.com` and `*.x.com` become one rule)."""
+    claude, agy = scripts_dir / "managed-settings.json", scripts_dir / "agy-settings.json"
+    allow = [r for r in json.loads(agy.read_text())["permissions"]["allow"] if not r.startswith("read_url(")]
+    allow += dict.fromkeys(f"read_url({d.removeprefix('*.')})" for d in domains)
+    new = {}
+    # Replace only the array's text, so the rest of the hand-formatted file stays as it is.
+    for f, key, items, indent in ((claude, "allowedDomains", domains, 8), (agy, "allow", allow, 6)):
+        body = ",\n".join(" " * indent + json.dumps(i) for i in items)
+        head, *tail = f.read_text().split(f'"{key}": [')
+        if len(tail) != 1:
+            die(f"expected one {key} list in {f.name}, found {len(tail)}")
+        _, end = json.JSONDecoder().raw_decode("[" + tail[0])  # finds the real end, even with ] in a string
+        new[f] = f'{head}"{key}": [\n{body}\n{" " * (indent - 2)}]{tail[0][end - 1 :]}'
+        json.loads(new[f])
+    for f, text in new.items():
+        f.write_text(text)
+
+
+def cmd_network(a):
+    """Show or edit the domains sandboxed agent commands can reach (shared by all projects)."""
+    policy = json.loads((SCRIPTS / "managed-settings.json").read_text())
+    current = policy["sandbox"]["network"]["allowedDomains"]
+    if a.action == "list":
+        if a.domains or a.sync:
+            die("`network list` takes no domains or --sync")
+        print("\n".join(current))
+        return
+    if not a.domains:
+        die(f"`network {a.action}` needs at least one domain")
+    if a.sync:
+        load_project(a.sync)  # catch a typo before changing the files
+    domains = list(dict.fromkeys(d.lower() for d in a.domains))
+    if bad := [d for d in domains if not DOMAIN_RE.fullmatch(d)]:
+        die(f"not a domain: {', '.join(bad)} (use example.com or *.example.com; no scheme, path, port or IP)")
+    if a.action == "allow":
+        new = current + [d for d in domains if d not in current]
+    else:
+        if missing := [d for d in domains if d not in current]:
+            die(f"not on the allowlist: {', '.join(missing)}")
+        new = [d for d in current if d not in domains]
+        if not new:
+            die("refusing to empty the allowlist")
+    if new == current:
+        print("Already allowed; files unchanged.")
+    else:
+        set_domains(new)
+        print("Updated managed-settings.json and agy-settings.json in infra/scripts. Commit them to keep it.")
+    if a.sync:
+        cmd_sync(argparse.Namespace(name=a.sync))
+    else:
+        print("Boxes pick this up on their next: devbox sync <name>")
 
 
 def script_files(scripts_dir: Path = SCRIPTS) -> list[Path]:
@@ -498,7 +656,28 @@ def main():
     cmd("start", cmd_start, "start the box")
     cmd("stop", cmd_stop, "stop the box")
     cmd("status", cmd_status, "show the box state")
-    cmd("secrets", cmd_secrets, "set agent token (on the box) and Modal token (GitHub env), hidden input")
+    sec = cmd(
+        "secrets", cmd_secrets, "set or replace secrets, hidden input (default: GitHub and Modal tokens)"
+    )
+    sec.add_argument(
+        "keys",
+        nargs="*",
+        metavar="KEY",
+        help=f"only these: {', '.join(BUILTIN_SECRETS)}, or any env var for the agents, e.g. OPENROUTER_API_KEY",
+    )
+    sec.add_argument("--list", action="store_true", help="list the names of custom secrets on the box")
+    sec.add_argument("--rm", action="store_true", help="remove the given custom secrets from the box")
+    net = cmd(
+        "network",
+        cmd_network,
+        "list, allow or remove domains the agents can reach (all projects)",
+        with_name=False,
+    )
+    net.add_argument("action", nargs="?", choices=("list", "allow", "remove"), default="list")
+    net.add_argument(
+        "domains", nargs="*", metavar="DOMAIN", help="openrouter.ai, or '*.example.com' for subdomains"
+    )
+    net.add_argument("--sync", metavar="NAME", help="then push it to this project's box (runs `devbox sync`)")
     cmd("sync", cmd_sync, "push infra/scripts to the box and re-run its bootstrap")
     cmd("retire", cmd_retire, "destroy a project's resources (scoped), keep final snapshot and repo")
 

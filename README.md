@@ -158,7 +158,7 @@ Why classic: fine-grained tokens can't be used on repos where the user is only a
 devbox secrets my-proj
 ```
 
-It prompts with hidden input. The machine-user token goes to the box (`/etc/devbox/github_token`, root-only), and the box then sets up git credentials, logs in `gh` and clones the repo. `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` go to the repo's `modal` Environment. Empty input skips a value, so you can rerun this any time (e.g. to rotate the token). If the clone fails, check that the invite was accepted, then run `devbox secrets my-proj` again with the token.
+It prompts with hidden input. The machine-user token goes to the box (`/etc/devbox/github_token`, root-only), and the box then sets up git credentials, logs in `gh` and clones the repo. `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` go to the repo's `modal` Environment. Empty input skips a value. If the clone fails, check that the invite was accepted, then run `devbox secrets my-proj GITHUB_TOKEN` again. To rotate these or add others later, see [Swapping secrets](#daily-usage).
 
 **5. Log in to Claude Code and/or Antigravity CLI (`agy`) on the box:**
 
@@ -192,6 +192,34 @@ Claude Remote Control runs headless (`claude-rc.service`): it exits with "Worksp
 
 **Copying files:** `devbox cp my-proj ./data :/data/shared/` (to the box) or `devbox cp my-proj :/data/shared/out .` (from it). `:` marks the box side; it runs `scp -r` as `ubuntu`. Use `/data/shared` so worktree pruning never touches it, and never copy secrets in (the agent can read all of `/data`).
 
+**Swapping secrets:** name the ones to set; each is prompted for with hidden input and replaces the old value.
+
+```bash
+devbox secrets my-proj GITHUB_TOKEN         # replace the agent's GitHub token
+devbox secrets my-proj OPENROUTER_API_KEY   # add or replace an env var for the agents
+devbox secrets my-proj --list               # names of custom secrets, never values
+devbox secrets my-proj --rm OPENROUTER_API_KEY
+```
+
+- Setting or removing a secret on the box restarts both agents, which interrupts running sessions. Revoke the old value at the provider yourself.
+- Custom secrets are env vars in both agents and in `devbox open` shells. **The agent can read them**, so use a dedicated key with a low spend limit. Secrets only GPU jobs need belong in Modal (`modal secret create`), not here.
+- Each one is a root-owned file in `/etc/devbox/secrets.d/`, which the agent can read but not change. Names must end in `_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD`; `ANTHROPIC_*`, `CLAUDE_*`, `MODAL_*`, `WANDB_*`, `AWS_*` and other GitHub names are refused.
+- To let the agents call a new API, also allow its domain (next section).
+- A box set up before this feature needs one `devbox sync my-proj`. Rebuilding a box's root volume drops its secrets; set them again.
+
+**Network allowlist:** the domains sandboxed agent commands can reach.
+
+```bash
+devbox network                                       # list
+devbox network allow openrouter.ai --sync my-proj    # add, then push to the box
+devbox network remove openrouter.ai --sync my-proj
+```
+
+- It edits both agents' policy files in `infra/scripts/`. Those are shared: every project gets the change on its next `devbox sync`. Commit the change yourself.
+- `--sync` re-runs the box's setup and restarts both agents. Without it, only the local files change.
+- For Claude, `example.com` is that exact host; add `'*.example.com'` (quoted) for subdomains. agy always includes subdomains.
+- Each domain is one more place an injected agent can send your code and secrets, so allow only what you need.
+
 **Modal runs:** each run is a job file in the project's `jobs/` (entrypoint, args, detach, optional smoke; format in the header of `.github/workflows/run-experiments.yml`). The agent replies `run <jobs> @ <sha>`. Review that commit's whole diff (including `jobs/`, `pyproject.toml` and `uv.lock`), then in the project repo go to Actions -> run-experiments -> Run workflow with the SHA and job files. The job runs only when you (the repo owner) trigger it. If the machine user dispatches or re-runs it, the job is skipped.
 
 **Admin on the box:** `devbox open` connects directly as `ubuntu` (no sudo). Use `devbox open --admin <name>` when you need `admin` (passwordless sudo). Never run repo code (`make check`, `uv run`, git hooks) as `admin`: that would run agent-written code with sudo.
@@ -199,10 +227,13 @@ Claude Remote Control runs headless (`claude-rc.service`): it exits with "Worksp
 **Agent settings & egress allowlist:** both agents run as `ubuntu` (no sudo) from root-owned system units, root-owned binaries and root-owned policy, so nothing an agent writes changes how it runs next time.
 
 - **Claude Code:** sandbox (`autoAllowBashIfSandboxed`), `defaultMode: "auto"`, deny paths and network allowlist are enforced by `/etc/claude-code/managed-settings.json` (from `infra/scripts/managed-settings.json`). The project's `.claude/settings.json` can't loosen them.
-- **Antigravity CLI:** agy has no root-enforced settings layer, so `agy-rc.service` bind-mounts root-owned files read-only over agy's own config on every start: `settings.json` (from `infra/scripts/agy-settings.json`: terminal sandbox on, `agentMode: "auto"`, `proceed-in-sandbox`, matching `read_url` domain allowlist, deny rules), and empty hooks, MCP and plugin config, both global (`~/.gemini/config`) and workspace (`/data/repo/.agents`). Hooks, MCP servers and plugins are therefore off for the daemon. Your own interactive `agy` uses the files on disk.
+- **Antigravity CLI:** agy has no root-enforced settings layer, so `agy-rc.service` bind-mounts root-owned files read-only over agy's own config on every start: `settings.json` (from `infra/scripts/agy-settings.json`: terminal sandbox on, `agentMode: "auto"`, `proceed-in-sandbox`, matching `read_url` domain allowlist, deny rules), and empty hooks, MCP and plugin config, both global (`~/.gemini/config`) and workspace (`/data/repo/.agents`, plus the alternative names `.agent`, `_agents` and `_agent`). Hooks, MCP servers and plugins are therefore off for the daemon. Your own interactive `agy` uses the files on disk.
 - **Isolation:** systemd hides `/data/gemini` from `claude-rc` and `/data/claude` from `agy-rc` (`InaccessiblePaths`), and locks `/data/repo/.git/config` and `/data/repo/.git/hooks` read-only for both daemons. System `/etc/gitconfig` sets `branch.autoSetupMerge = false` and `push.default = current`, so branching, `git worktree add` (e.g. under `/data/worktrees/<topic>`, pruned after 7 days of inactivity), and `git push` work without touching `.git/config` or hooks. Both agents share `/data/shared` and `/data/cache`.
 
-To change a policy, edit the file in `infra/scripts/`, then run `devbox sync my-proj`.
+- **Agent guide:** `infra/scripts/agent-guide.md` tells both agents how `gh`, `git`, `uv`, storage and the network work on the box, with the current allowlist appended. Claude loads it from `/etc/claude-code/CLAUDE.md`, agy from `~/.gemini/config/AGENTS.md` (bind-mounted read-only). Project conventions stay in the repo's `CLAUDE.md`.
+- **GitHub auth:** bootstrap turns `/etc/devbox/github_token` into `GH_TOKEN` for both agents and `devbox open` shells, and `git` gets its credentials from `gh`. It doesn't rely on `gh`'s saved login, because agy's sandbox hides `~/.config`.
+
+To change any other policy or the guide, edit the file in `infra/scripts/`, then run `devbox sync my-proj`.
 
 **Box scripts:** `infra/scripts/*` are baked into the launch template's user data on first boot only. After that, `devbox sync <name>` copies them over SSH and re-runs bootstrap. The launch template ignores user-data and AMI changes so add/retire plans stay scoped. To rebuild a box onto a new AMI, run `devbox tf apply -replace='module.devbox["<name>"].aws_launch_template.this' -replace='module.devbox["<name>"].aws_instance.this'`. The data volume survives.
 
@@ -240,14 +271,14 @@ The guard is accident prevention, not attacker containment: a compromised laptop
 
 The agent on each box is treated as potentially hostile (prompt injection via code, issues, web pages).
 
-- **It has:** its project repo checkout, a machine-user token that can push branches and open PRs on the repos that user collaborates on, CPU, and network egress from its sandbox to the managed-settings allowlist only (including github.com).
+- **It has:** its project repo checkout, any custom secrets you set with `devbox secrets <name> KEY`, a machine-user token that can push branches and open PRs on the repos that user collaborates on, CPU, and network egress from its sandbox to the managed-settings allowlist only (including github.com).
 - **It can't:** read the Modal token or W&B key (they live in the GitHub Environment and Modal secrets, never on the box), start a GPU run (the workflow job runs only when the repo owner triggers it), merge to the default branch or approve its own PRs, push workflow files, use sudo, use any AWS identity (no instance role; IMDS holds only tags and user data, no credentials), receive connections from anywhere but the endpoint (tcp 22, IAM-gated), or loosen the managed settings.
-- **Your AWS credentials** never reach a box. `devbox` uses them only in local child processes. A box receives only the agent token (over SSH stdin) and the scripts.
+- **Your AWS credentials** never reach a box. `devbox` uses them only in local child processes. A box receives only the agent token and custom secrets (over SSH stdin), the scripts, and files you `devbox cp`.
 - **Residual risks:**
   - The agent can read its own repo token and push anything to non-default branches of every repo the machine user collaborates on. To scope tokens per repo, move project repos into a free GitHub org (one machine user can then hold one fine-grained token per repo, without Actions/Workflows permissions) and update `run-experiments.yml`'s `if:` check from `github.repository_owner` to your personal GitHub username (in an org, `repository_owner` is the org name).
   - Claude Code and Antigravity CLI share the `ubuntu` user. systemd hides each one's state from the other's process tree, but your interactive SSH shell as `ubuntu` sees both. Neither agent can escalate to `admin` or root.
   - agy's egress allowlist (if any) is its own sandbox's, not Claude's managed settings. The security group allows 80/443 out to anywhere.
-  - agy workspace hooks are blocked only in `/data/repo/.agents`. If you point an agy conversation at another folder (e.g. a Claude worktree), that folder's `.agents/` hooks load and run outside agy's sandbox.
+  - agy workspace hooks are blocked only at the top of `/data/repo` (`.agents`, `.agent`, `_agents`, `_agent`). If you point an agy conversation at another folder (e.g. a Claude worktree), that folder's own hooks load and run outside agy's sandbox.
   - github.com egress means it can exfiltrate any code it can read to GitHub.
   - It can read Actions logs and job summaries of its repos, including GPU smoke-run output and Modal run links. Don't print anything secret in runs.
   - The allowlist is enforced by Claude Code's sandbox, not the network: the box security group allows 80/443 out to anywhere. A sandbox escape gets the open internet.
@@ -269,6 +300,8 @@ uvx --from shellcheck-py shellcheck infra/scripts/*.sh
 - [ ] Following this README from scratch, the first `devbox add` applies cleanly against an existing VPC; a second project's add is scoped to it.
 - [ ] `devbox retire` destroys only that project's resources and leaves a final data-volume snapshot and the GitHub repo intact.
 - [ ] `devbox secrets` sets values without them appearing in Terraform state, shell history or local files.
+- [ ] `devbox secrets my-proj OPENROUTER_API_KEY` makes the variable visible to both agents and `devbox open` shells, `ubuntu` can't modify its file, and `--rm` removes it.
+- [ ] After a reboot, `gh api user` and `git push` work from inside both agents without any login step, and each agent can say which domains it may reach.
 - [ ] A reboot brings up Remote Control automatically, named after the project.
 - [ ] The box stops itself after the idle window.
 - [ ] On the box: `/etc/devbox/github_token` is unreadable by `ubuntu`, IMDS returns no IAM credentials, `modal` has no credentials, `ubuntu` can't sudo, a non-allowlisted domain is blocked.
